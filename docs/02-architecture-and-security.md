@@ -1,27 +1,27 @@
-# Stack, Estrutura de Pastas e Requisitos Técnicos
+# Stack, Folder Structure and Technical Requirements
 
-## Stack Tecnológica
+## Tech Stack
 
-- **Linguagem:** TypeScript (strict mode)
-- **Framework:** NestJS (API REST modular)
-- **Banco de Dados:** PostgreSQL com Row-Level Security (RLS)
+- **Language:** TypeScript (strict mode)
+- **Framework:** NestJS (modular REST API)
+- **Database:** PostgreSQL with Row-Level Security (RLS)
 - **ORM:** Prisma
-- **Testes:** Jest ou Vitest (TDD na camada de domínio e aplicação + testes de integração com Testcontainers/Postgres)
-- **Infraestrutura & Deploy:** Docker, Docker Compose, GitHub Actions (CI/CD), Google Cloud Run
+- **Testing:** Jest or Vitest (TDD in the domain and application layers + integration tests with Testcontainers/Postgres)
+- **Infrastructure & Deployment:** Docker, Docker Compose, GitHub Actions (CI/CD), Google Cloud Run
 
-## Arquitetura: Clean Architecture + DDD + CQRS
+## Architecture: Clean Architecture + DDD + CQRS
 
-Estrutura de pastas recomendada por módulo (ex.: `modules/booking`, `modules/room`, `modules/iam`):
+Recommended folder structure per module (e.g., modules/booking, modules/room, modules/iam):
 
 ```text
 src/
 ├── shared/
 │   ├── domain/          # Entity, AggregateRoot, ValueObject, DomainEvent, Result/Errors
-│   └── infrastructure/  # PrismaService (com contexto RLS), Guards, Interceptors, Filters
+│   └── infrastructure/  # PrismaService (with RLS context), Guards, Interceptors, Filters
 └── modules/
     ├── iam/             # Company (Tenant), User, Auth, RBAC
-    ├── room/            # Room (Cadastro e disponibilidade)
-    └── booking/         # Core Domain (Reservas, Convidados, Conflitos)
+    ├── room/            # Room (registration and availability)
+    └── booking/         # Core Domain (Bookings, Guests, Conflicts)
         ├── domain/
         │   ├── entities/        # Booking, Guest
         │   ├── value-objects/   # TimeSlot, BookingTitle

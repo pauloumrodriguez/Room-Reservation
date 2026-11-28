@@ -1,517 +1,437 @@
-# Etapa 3: Contrato da API REST
-
-Este documento especifica todos os endpoints, payloads de entrada e saída, regras de acesso e códigos de status HTTP dos módulos **IAM**, **Room** e **Booking**.
+# REST API Contract
 
 ---
 
-## 1. Convenções Gerais da API
+## 1. General Conventions
 
-- **Formato de Dados:** Todas as requisições com corpo (`Body`) e todas as respostas utilizam `Content-Type: application/json`.
-- **Autenticação:** Rotas protegidas exigem o cabeçalho:
-  `Authorization: Bearer <accessToken>`
-- **Datas e Fuso Horário:**
-  - Todas as datas e horas trafegam no padrão **ISO 8601 em UTC** (ex.: `2026-11-28T13:00:00.000Z`).
-  - O servidor converte os horários para o fuso fixo do prédio (**`America/Sao_Paulo`**) para validar a janela de funcionamento (**`08:00` às `23:00` do mesmo dia**), a duração mínima (**`30 minutos`**) e a grade de **múltiplos de `15 minutos`** (segundos zerados).
-- **Controle de Concorrência (Optimistic Locking):**
-  - Toda reserva possui um campo inteiro `version` (inicia em `1`).
-  - Operações de alteração (`PATCH /bookings/:id` e `PATCH /bookings/:id/cancel`) exigem o envio do `version` atual para evitar sobrescrita silenciosa.
-
-### Semântica dos Códigos HTTP Utilizados
-
-| Status                         | Significado no Sistema                                                                                                                                       |
-| :----------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`200 OK`**                   | Consulta, atualização ou ação (desativação/cancelamento) concluída com sucesso.                                                                              |
-| **`201 Created`**              | Novo recurso criado com sucesso (`POST`).                                                                                                                    |
-| **`400 Bad Request`**          | Payload malformado, tipo de dado inválido, campo obrigatório ausente ou intervalo inválido (`endTime <= startTime`).                                         |
-| **`401 Unauthorized`**         | Token JWT ausente, inválido ou expirado; ou credenciais inválidas / usuário ou empresa desativados no login.                                                 |
-| **`403 Forbidden`**            | Usuário autenticado, mas sem permissão de papel (RBAC) ou de vínculo com a reserva (ACL).                                                                    |
-| **`404 Not Found`**            | Recurso inexistente **ou** pertencente a outra empresa (isolamento via RLS para não confirmar existência de IDs externos).                                   |
-| **`409 Conflict`**             | Sobreposição de horário na sala (`EXCLUDE constraint`), divergência de `version` (edição simultânea) ou reserva já cancelada.                                |
-| **`422 Unprocessable Entity`** | Payload bem formado, mas que viola uma regra de negócio (fora do horário, capacidade excedida, convidado de outra empresa, sala com reservas futuras, etc.). |
-| **`429 Too Many Requests`**    | Limite de tentativas atingido (proteção contra força bruta no login).                                                                                        |
-
-### Formato Padrão de Resposta de Erro
-
-```json
-{
-  "statusCode": 422,
-  "error": "Unprocessable Entity",
-  "code": "BOOKING_OUTSIDE_BUSINESS_HOURS",
-  "message": "A reserva deve ocorrer entre 08:00 e 23:00 no mesmo dia (horário de São Paulo).",
-  "timestamp": "2026-11-28T12:00:00.000Z",
-  "path": "/bookings"
-}
-```
+| Topic           | Rule                                                                                                                                                                                                                                                 |
+| :-------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base URL        | /api/v1. Versioning in the URL lets a future v2 coexist with v1.                                                                                                                                                                                     |
+| Format          | Content-Type: application/json on input. Success responses use application/json; errors use application/problem+json (RFC 9457).                                                                                                                     |
+| Authentication  | Authorization: Bearer \<accessToken\> on every route except /auth/login and /auth/refresh. companyId and role **always come from the token**, never from the payload or the URL.                                                                     |
+| Dates and times | ISO 8601 **with offset** on input (2026-12-01T09:00:00-03:00 or 2026-12-01T12:00:00Z). A date without offset returns 400. Responses are always in UTC (...Z). Plain dates (day filter) are YYYY-MM-DD in the building time zone (America/Sao_Paulo). |
+| IDs             | UUID v7 (time-ordered, index-friendly).                                                                                                                                                                                                              |
+| Pagination      | Cursor-based: ?limit=20&cursor=\<opaque\>. Default limit 20, maximum 100. Response: { "data": [...], "nextCursor": "..." } (nextCursor is null on the last page).                                                                                    |
+| Concurrency     | Booking returns ETag: "\<version\>". Editing and cancelling require If-Match: "\<version\>". Without the header: **428**. Version different from the current one: **412**.                                                                           |
+| Idempotency     | Idempotency-Key: \<uuid\> **optional** on POST /bookings. The same key with the same payload within 24h returns the original response without creating another booking. The same key with a different payload: 422.                                  |
+| Tracing         | X-Request-Id is accepted on input or generated by the API, and is returned in every response and in the traceId field of errors.                                                                                                                     |
+| Rate limit      | RateLimit-Limit, RateLimit-Remaining and RateLimit-Reset headers. On 429, Retry-After in seconds.                                                                                                                                                    |
+| State commands  | Actions that are not field edits become POST sub-resources: /bookings/{id}/cancel, /rooms/{id}/deactivate, /rooms/{id}/activate.                                                                                                                     |
 
 ---
 
-## 2. Módulo IAM (Autenticação, Empresas e Usuários)
+## 2. Status Codes and Error Format
 
-### 2.1 Autenticar Usuário (Login)
+The rule that separates the most commonly confused codes: 400 is a badly written request, 422 is a well-written request that breaks a business rule, and 409 is when the current state of some resource prevents the action. A resource from another company is always 404.
 
-- **Endpoint:** `POST /auth/login`
-- **Acesso:** Público (sem token)
-- **Body (Entrada):**
+| Status                    | When                                                                                                            | Example                                   |
+| :------------------------ | :-------------------------------------------------------------------------------------------------------------- | :---------------------------------------- |
+| 200 OK                    | Read or action that returns the resource                                                                        | GET /bookings/{id}, PATCH /bookings/{id}  |
+| 201 Created               | Resource created. Comes with Location and, for bookings, ETag                                                   | POST /bookings                            |
+| 204 No Content            | Action with no response body                                                                                    | POST /auth/logout, DELETE /companies/{id} |
+| 400 Bad Request           | Invalid JSON, missing field, wrong type, date without offset, missing required filter                           | "startTime": "tomorrow"                   |
+| 401 Unauthorized          | Missing, invalid or expired token; wrong credentials on login                                                   | Expired access token                      |
+| 403 Forbidden             | Authenticated and can see the resource, but the role or the ACL does not allow the action                       | EMPLOYEE cancelling a coworker's booking  |
+| 404 Not Found             | Does not exist **or** belongs to another company                                                                | GET /bookings/{id} from another company   |
+| 409 Conflict              | Current state prevents it: overlap, already cancelled, already started, email in use, room with future bookings | Two bookings at the same time             |
+| 412 Precondition Failed   | If-Match does not match the current version                                                                     | Someone edited it first                   |
+| 422 Unprocessable Content | Well-formed request that violates a domain invariant                                                            | Outside 08:00–23:00, less than 30 min     |
+| 428 Precondition Required | If-Match is missing where it is required                                                                        | PATCH without a version                   |
+| 429 Too Many Requests     | Request limit or login attempt limit reached                                                                    | Brute force on login                      |
+| 500 Internal Server Error | Unexpected error. Never exposes a stack trace                                                                   | Database is down                          |
 
-```json
+### 2.1 Error Format (RFC 9457)
+
+```text
 {
-  "email": "paulo@empresa-a.com",
-  "password": "SenhaForte@123"
+  "type": "https://docs.room-booking.dev/errors/booking-conflict",
+  "title": "Booking conflict",
+  "status": 409,
+  "code": "BOOKING_CONFLICT",
+  "detail": "The room already has a confirmed booking that overlaps this time slot.",
+  "instance": "/api/v1/bookings",
+  "traceId": "01JDX3Q0R8M2K6N4P9T5V7W1YZ"
 }
 ```
 
-- **Sucesso (`200 OK`):**
+400 and 422 errors also include errors: [{ "field": "startTime", "code": "OUTSIDE_BUSINESS_HOURS", "message": "..." }], with all violations at once. The client decides by code, never by the message text.
 
-```json
-{
-  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "user": {
-    "id": "550e8400-e29b-41d4-a716-446655440001",
-    "name": "Paulo Rodrigues",
-    "email": "paulo@empresa-a.com",
-    "role": "EMPLOYEE",
-    "companyId": "550e8400-e29b-41d4-a716-446655440010"
-  }
-}
-```
+### 2.2 Domain Error Mapping
 
-- **Erros:**
-  - `400 Bad Request`: E-mail inválido ou senha vazia.
-  - `401 Unauthorized`: E-mail/senha incorretos, usuário desativado ou empresa desativada (sempre com mensagem genérica).
-  - `429 Too Many Requests`: Excesso de tentativas de login.
+Each domain error maps to exactly one code and one status. A global ExceptionFilter does the translation; the domain never knows about HTTP.
+
+| Domain error                 | code                        | Status |
+| :--------------------------- | :-------------------------- | :----- |
+| ValidationError              | VALIDATION_ERROR            | 400    |
+| InvalidCredentialsError      | INVALID_CREDENTIALS         | 401    |
+| ForbiddenActionError         | FORBIDDEN_ROLE              | 403    |
+| BookingEditForbiddenError    | BOOKING_EDIT_FORBIDDEN      | 403    |
+| GuestCannotChangeFieldError  | GUEST_CANNOT_CHANGE_FIELD   | 403    |
+| BookingCancelForbiddenError  | BOOKING_CANCEL_FORBIDDEN    | 403    |
+| RoomNotFoundError            | ROOM_NOT_FOUND              | 404    |
+| BookingNotFoundError         | BOOKING_NOT_FOUND           | 404    |
+| UserNotFoundError            | USER_NOT_FOUND              | 404    |
+| CompanyNotFoundError         | COMPANY_NOT_FOUND           | 404    |
+| BookingConflictError         | BOOKING_CONFLICT            | 409    |
+| BookingAlreadyCancelledError | BOOKING_ALREADY_CANCELLED   | 409    |
+| BookingAlreadyStartedError   | BOOKING_ALREADY_STARTED     | 409    |
+| RoomHasFutureBookingsError   | ROOM_HAS_FUTURE_BOOKINGS    | 409    |
+| EmailAlreadyInUseError       | EMAIL_ALREADY_IN_USE        | 409    |
+| RoomNameAlreadyInUseError    | ROOM_NAME_ALREADY_IN_USE    | 409    |
+| CompanyNameAlreadyInUseError | COMPANY_NAME_ALREADY_IN_USE | 409    |
+| ConcurrentModificationError  | VERSION_MISMATCH            | 412    |
+| RoomInactiveError            | ROOM_INACTIVE               | 422    |
+| OutsideBusinessHoursError    | OUTSIDE_BUSINESS_HOURS      | 422    |
+| InvalidTimeGranularityError  | INVALID_TIME_GRANULARITY    | 422    |
+| BookingTooShortError         | BOOKING_TOO_SHORT           | 422    |
+| BookingInPastError           | BOOKING_IN_PAST             | 422    |
+| InvalidGuestError            | INVALID_GUEST               | 422    |
+| OrganizerCannotBeGuestError  | ORGANIZER_CANNOT_BE_GUEST   | 422    |
+| RoomCapacityExceededError    | ROOM_CAPACITY_EXCEEDED      | 422    |
+| InvalidBookingTitleError     | INVALID_BOOKING_TITLE       | 422    |
+| CannotDeactivateSelfError    | CANNOT_DEACTIVATE_SELF      | 422    |
+| IdempotencyKeyReusedError    | IDEMPOTENCY_KEY_REUSED      | 422    |
+| (missing header)             | IF_MATCH_REQUIRED           | 428    |
+| TooManyAttemptsError         | TOO_MANY_ATTEMPTS           | 429    |
+
+INVALID_GUEST uses the same message for a guest that does not exist, is inactive or belongs to another company. Different messages would let someone discover user ids from other companies.
 
 ---
 
-### 2.2 Cadastrar Empresa
+## 3. IAM Module (Authentication, Companies and Users)
 
-- **Endpoint:** `POST /companies`
-- **Acesso:** Autenticado — Apenas `BUILDING_ADMIN`
-- **Body (Entrada):**
+Eleven endpoints. "Delete" is always a soft delete (isActive = false).
 
-```json
+| Method and route                             | Who                                                       | Success | Errors                  |
+| :------------------------------------------- | :-------------------------------------------------------- | :------ | :---------------------- |
+| POST /auth/login                             | Public                                                    | 200     | 400, 401, 429           |
+| POST /auth/refresh                           | Public (with refresh token)                               | 200     | 400, 401                |
+| POST /auth/logout                            | Authenticated                                             | 204     | 401                     |
+| GET /me                                      | Authenticated                                             | 200     | 401                     |
+| POST /companies                              | BUILDING_ADMIN                                            | 201     | 400, 401, 403, 409      |
+| GET /companies                               | BUILDING_ADMIN                                            | 200     | 400, 401, 403           |
+| GET /companies/{companyId}                   | BUILDING_ADMIN; COMPANY_ADMIN only their own              | 200     | 401, 403, 404           |
+| DELETE /companies/{companyId}                | BUILDING_ADMIN                                            | 204     | 401, 403, 404           |
+| POST /companies/{companyId}/users            | BUILDING_ADMIN; COMPANY_ADMIN only EMPLOYEE in their own  | 201     | 400, 401, 403, 404, 409 |
+| GET /companies/{companyId}/users             | BUILDING_ADMIN; COMPANY_ADMIN and EMPLOYEE only their own | 200     | 400, 401, 404           |
+| DELETE /companies/{companyId}/users/{userId} | BUILDING_ADMIN; COMPANY_ADMIN only EMPLOYEE in their own  | 204     | 401, 403, 404, 422      |
+
+### 3.1 POST /auth/login
+
+```text
+// Request
+{ "email": "ana@acme.com", "password": "s3cret-Passw0rd" }
+
+// 200 OK
 {
-  "name": "Empresa Alpha Ltda",
-  "document": "12345678000199"
+  "accessToken": "eyJhbGciOi...",
+  "tokenType": "Bearer",
+  "expiresIn": 900,
+  "refreshToken": "rt_01JDX3..."
 }
 ```
 
-- **Sucesso (`201 Created`):**
+- 401 INVALID_CREDENTIALS for a nonexistent email, wrong password, inactive user or inactive company. Same message and same response time.
+- 429 TOO_MANY_ATTEMPTS with Retry-After. Limit: 5 failures in 15 min per email and 20 per IP.
+- The access token (JWT, 15 min) carries sub (userId), role and companyId (null for BUILDING_ADMIN).
 
-```json
-{
-  "id": "550e8400-e29b-41d4-a716-446655440010",
-  "name": "Empresa Alpha Ltda",
-  "document": "12345678000199",
-  "isActive": true,
-  "createdAt": "2026-11-28T12:00:00.000Z"
-}
+### 3.2 POST /auth/refresh and POST /auth/logout
+
+```text
+// Request (both)
+{ "refreshToken": "rt_01JDX3..." }
 ```
 
-- **Erros:**
-  - `400 Bad Request`: Campos obrigatórios ausentes ou formato inválido.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário não é `BUILDING_ADMIN`.
-  - `409 Conflict`: Já existe uma empresa cadastrada com o mesmo `document`.
+- refresh returns a new pair, in the same format as login, and invalidates the refresh token that was used (rotation).
+- If an already used refresh token shows up again, the API revokes the entire token family of that session and responds 401.
+- logout revokes the refresh token and responds 204. The access token remains valid until it expires (15 min at most).
 
----
+### 3.3 GET /me
 
-### 2.3 Listar Empresas
-
-- **Endpoint:** `GET /companies`
-- **Acesso:** Autenticado — Apenas `BUILDING_ADMIN`
-- **Sucesso (`200 OK`):**
-
-```json
-[
-  {
-    "id": "550e8400-e29b-41d4-a716-446655440010",
-    "name": "Empresa Alpha Ltda",
-    "document": "12345678000199",
-    "isActive": true
-  }
-]
-```
-
-- **Erros:** `401 Unauthorized`, `403 Forbidden`.
-
----
-
-### 2.4 Cadastrar Usuário
-
-- **Endpoint:** `POST /users`
-- **Acesso:** Autenticado — `BUILDING_ADMIN` ou `COMPANY_ADMIN`
-  - _Regra RBAC:_ Apenas `BUILDING_ADMIN` pode criar `COMPANY_ADMIN` (informando `companyId`). `COMPANY_ADMIN` cria apenas `EMPLOYEE` vinculados automaticamente à sua própria empresa.
-- **Body (Entrada):**
-
-```json
+```text
+// 200 OK
 {
-  "name": "Ana Silva",
-  "email": "ana@empresa-a.com",
-  "password": "SenhaForte@123",
+  "id": "0193...",
+  "name": "Ana Souza",
+  "email": "ana@acme.com",
   "role": "EMPLOYEE",
-  "companyId": "550e8400-e29b-41d4-a716-446655440010"
+  "companyId": "0193..."
 }
 ```
 
-- **Sucesso (`201 Created`):**
+### 3.4 POST /companies and GET /companies
 
-```json
-{
-  "id": "550e8400-e29b-41d4-a716-446655440002",
-  "name": "Ana Silva",
-  "email": "ana@empresa-a.com",
-  "role": "EMPLOYEE",
-  "companyId": "550e8400-e29b-41d4-a716-446655440010",
-  "isActive": true,
-  "createdAt": "2026-11-28T12:05:00.000Z"
-}
+```text
+// Request
+{ "name": "Acme Inc" }
+
+// 201 Created, Location: /api/v1/companies/0193...
+{ "id": "0193...", "name": "Acme Inc", "isActive": true, "createdAt": "2026-11-27T19:40:00Z" }
 ```
 
-- **Erros:**
-  - `400 Bad Request`: Dados inválidos ou senha fora do padrão mínimo.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: `EMPLOYEE` tentando criar usuário, ou `COMPANY_ADMIN` tentando criar outro `COMPANY_ADMIN` / usuário em outra empresa.
-  - `404 Not Found`: `companyId` informado não existe.
-  - `409 Conflict`: E-mail já cadastrado.
-  - `422 Unprocessable Entity`: Empresa destino está desativada (`isActive: false`).
+- 409 COMPANY_NAME_ALREADY_IN_USE if an active company with the same name already exists.
+- GET /companies lists companies with pagination and the ?isActive=true|false filter.
+
+### 3.5 DELETE /companies/{companyId}
+
+Deactivates the company and all of its users, revokes their refresh tokens and cascade-cancels all of the company's future bookings, in the same transaction.
+
+### 3.6 POST /companies/{companyId}/users
+
+```text
+// Request
+{ "name": "Bruno Lima", "email": "bruno@acme.com", "password": "Initial-Passw0rd", "role": "EMPLOYEE" }
+
+// 201 Created, Location: /api/v1/companies/0193.../users/0193...
+{ "id": "0193...", "name": "Bruno Lima", "email": "bruno@acme.com", "role": "EMPLOYEE", "companyId": "0193...", "isActive": true }
+```
+
+- role accepts COMPANY_ADMIN or EMPLOYEE. BUILDING_ADMIN is never created through the API (seed only).
+- COMPANY_ADMIN requesting role: "COMPANY_ADMIN": 403 FORBIDDEN_ROLE. COMPANY_ADMIN using another company's companyId: 404.
+- Password: minimum of 12 characters. Stored only as an Argon2id hash and never returned.
+- 409 EMAIL_ALREADY_IN_USE: email is unique across the entire system.
+
+### 3.7 GET /companies/{companyId}/users
+
+EMPLOYEE also has access, because employees need the list of coworkers to pick guests. Filters ?search= (name or email) and ?isActive=, with pagination. For EMPLOYEE, the response includes only id, name and email.
+
+### 3.8 DELETE /companies/{companyId}/users/{userId}
+
+Deactivates the user and revokes their refresh tokens. Future bookings they organize are cancelled, and they are removed from the guest list of the others.
+
+- 422 CANNOT_DEACTIVATE_SELF if the actor tries to deactivate themselves.
+- COMPANY_ADMIN trying to deactivate another COMPANY_ADMIN: 403.
 
 ---
 
-### 2.5 Listar Usuários
+## 4. Room Module (Rooms and Availability)
 
-- **Endpoint:** `GET /users`
-- **Acesso:** Autenticado (`BUILDING_ADMIN` lista todos; `COMPANY_ADMIN` e `EMPLOYEE` listam apenas usuários ativos da própria empresa para seleção de convidados).
-- **Sucesso (`200 OK`):**
+Seven endpoints. Every authenticated user can read active rooms and availability; only the BUILDING_ADMIN can write.
 
-```json
-[
-  {
-    "id": "550e8400-e29b-41d4-a716-446655440001",
-    "name": "Paulo Rodrigues",
-    "email": "paulo@empresa-a.com",
-    "role": "EMPLOYEE",
-    "companyId": "550e8400-e29b-41d4-a716-446655440010",
-    "isActive": true
-  }
-]
+| Method and route                | Who            | Success | Errors                  |
+| :------------------------------ | :------------- | :------ | :---------------------- |
+| POST /rooms                     | BUILDING_ADMIN | 201     | 400, 401, 403, 409      |
+| GET /rooms                      | Authenticated  | 200     | 400, 401                |
+| GET /rooms/{roomId}             | Authenticated  | 200     | 401, 404                |
+| PATCH /rooms/{roomId}           | BUILDING_ADMIN | 200     | 400, 401, 403, 404, 409 |
+| POST /rooms/{roomId}/deactivate | BUILDING_ADMIN | 204     | 401, 403, 404, 409      |
+| POST /rooms/{roomId}/activate   | BUILDING_ADMIN | 204     | 401, 403, 404           |
+| GET /availability               | Authenticated  | 200     | 400, 401, 404           |
+
+### 4.1 POST /rooms and PATCH /rooms/{roomId}
+
+```text
+// Request (POST: both fields required; PATCH: either one)
+{ "name": "Ipe Room", "capacity": 8 }
+
+// 201 Created or 200 OK
+{ "id": "0193...", "name": "Ipe Room", "capacity": 8, "isActive": true }
 ```
 
-- **Erros:** `401 Unauthorized`.
+- name: 2 to 60 characters, unique among rooms. Duplicate: 409 ROOM_NAME_ALREADY_IN_USE.
+- capacity: integer from 1 to 100.
+- Reducing capacity below the number of participants of some future CONFIRMED booking: 409 ROOM_HAS_FUTURE_BOOKINGS. The detail states how many bookings are blocking the change.
 
----
+### 4.2 POST /rooms/{roomId}/deactivate and POST /rooms/{roomId}/activate
 
-### 2.6 Desativar Usuário (Soft Delete)
+No body. deactivate with a future CONFIRMED booking in the room: 409 ROOM_HAS_FUTURE_BOOKINGS. Activating a room that is already active (or deactivating a room that is already inactive) responds 204 without changing anything: the action is idempotent.
 
-- **Endpoint:** `PATCH /users/:id/deactivate`
-- **Acesso:** Autenticado — `BUILDING_ADMIN` ou `COMPANY_ADMIN` (apenas para `EMPLOYEE` da própria empresa).
-- **Efeito Colateral:** Define `isActive = false`, cancela reservas futuras onde o usuário era organizador e o remove da lista de convidados de reservas futuras.
-- **Sucesso (`200 OK`):**
+### 4.3 GET /rooms and GET /rooms/{roomId}
 
-```json
+Lists active rooms, without pagination (a floor has few rooms). Filter ?minCapacity=6. BUILDING_ADMIN can pass ?includeInactive=true; for other roles the parameter is ignored. An inactive room requested by id by anyone other than the BUILDING_ADMIN: 404.
+
+### 4.4 GET /availability
+
+The occupancy grid for one day (ListRoomAvailabilityQuery). This is where the privacy rule between companies comes into play.
+
+- date is required, YYYY-MM-DD in the building time zone. Without it: 400.
+- roomId is optional. Without it, the grid for all active rooms on that day is returned. Nonexistent room: 404.
+
+```text
+// GET /api/v1/availability?date=2026-12-01&roomId=0193...a1
+// 200 OK
 {
-  "id": "550e8400-e29b-41d4-a716-446655440002",
-  "isActive": false
-}
-```
-
-- **Erros:**
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Sem permissão para desativar este usuário (ex.: `COMPANY_ADMIN` tentando desativar outro `COMPANY_ADMIN`).
-  - `404 Not Found`: Usuário não encontrado ou pertence a outra empresa.
-
----
-
-## 3. Módulo Room (Salas de Reunião)
-
-### 3.1 Cadastrar Sala
-
-- **Endpoint:** `POST /rooms`
-- **Acesso:** Autenticado — Apenas `BUILDING_ADMIN`
-- **Body (Entrada):**
-
-```json
-{
-  "name": "Sala Atlântica - 3º Andar",
-  "capacity": 8
-}
-```
-
-- **Sucesso (`201 Created`):**
-
-```json
-{
-  "id": "660e8400-e29b-41d4-a716-446655440001",
-  "name": "Sala Atlântica - 3º Andar",
-  "capacity": 8,
-  "isActive": true,
-  "createdAt": "2026-11-28T12:10:00.000Z"
-}
-```
-
-- **Erros:**
-  - `400 Bad Request`: Nome vazio ou capacidade menor que 1.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário não é `BUILDING_ADMIN`.
-  - `409 Conflict`: Já existe sala com este nome.
-
----
-
-### 3.2 Listar Salas Ativas
-
-- **Endpoint:** `GET /rooms`
-- **Acesso:** Autenticado (todos os papéis)
-- **Sucesso (`200 OK`):**
-
-```json
-[
-  {
-    "id": "660e8400-e29b-41d4-a716-446655440001",
-    "name": "Sala Atlântica - 3º Andar",
-    "capacity": 8,
-    "isActive": true
-  }
-]
-```
-
-- **Erros:** `401 Unauthorized`.
-
----
-
-### 3.3 Atualizar Sala (Nome ou Capacidade)
-
-- **Endpoint:** `PATCH /rooms/:id`
-- **Acesso:** Autenticado — Apenas `BUILDING_ADMIN`
-- **Body (Entrada):**
-
-```json
-{
-  "name": "Sala Atlântica (Reformada)",
-  "capacity": 6
-}
-```
-
-- **Sucesso (`200 OK`):**
-
-```json
-{
-  "id": "660e8400-e29b-41d4-a716-446655440001",
-  "name": "Sala Atlântica (Reformada)",
-  "capacity": 6,
-  "isActive": true
-}
-```
-
-- **Erros:**
-  - `400 Bad Request`: Payload inválido.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário não é `BUILDING_ADMIN`.
-  - `404 Not Found`: Sala não encontrada.
-  - `422 Unprocessable Entity`: Tentativa de reduzir `capacity` enquanto existem reservas futuras com status `CONFIRMED` (`ROOM_HAS_FUTURE_BOOKINGS`).
-
----
-
-### 3.4 Desativar Sala (Soft Delete)
-
-- **Endpoint:** `PATCH /rooms/:id/deactivate`
-- **Acesso:** Autenticado — Apenas `BUILDING_ADMIN`
-- **Sucesso (`200 OK`):**
-
-```json
-{
-  "id": "660e8400-e29b-41d4-a716-446655440001",
-  "isActive": false
-}
-```
-
-- **Erros:**
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário não é `BUILDING_ADMIN`.
-  - `404 Not Found`: Sala não encontrada.
-  - `422 Unprocessable Entity`: A sala possui reservas futuras com status `CONFIRMED` (`ROOM_HAS_FUTURE_BOOKINGS`).
-
----
-
-## 4. Módulo Booking (Reservas e Disponibilidade)
-
-### 4.1 Cadastrar Reserva
-
-- **Endpoint:** `POST /bookings`
-- **Acesso:** Autenticado — `COMPANY_ADMIN` ou `EMPLOYEE` (`BUILDING_ADMIN` recebe `403`)
-- **Body (Entrada):**
-
-```json
-{
-  "roomId": "660e8400-e29b-41d4-a716-446655440001",
-  "title": "Alinhamento Sprint Backend",
-  "startTime": "2026-11-29T13:00:00.000Z",
-  "endTime": "2026-11-29T14:30:00.000Z",
-  "guestIds": ["550e8400-e29b-41d4-a716-446655440002"],
-  "allowGuestsToEdit": true
-}
-```
-
-- **Sucesso (`201 Created`):**
-
-```json
-{
-  "id": "770e8400-e29b-41d4-a716-446655440099",
-  "roomId": "660e8400-e29b-41d4-a716-446655440001",
-  "companyId": "550e8400-e29b-41d4-a716-446655440010",
-  "organizerId": "550e8400-e29b-41d4-a716-446655440001",
-  "title": "Alinhamento Sprint Backend",
-  "startTime": "2026-11-29T13:00:00.000Z",
-  "endTime": "2026-11-29T14:30:00.000Z",
-  "status": "CONFIRMED",
-  "allowGuestsToEdit": true,
-  "guestIds": ["550e8400-e29b-41d4-a716-446655440002"],
-  "version": 1,
-  "createdAt": "2026-11-28T12:15:00.000Z"
-}
-```
-
-- **Erros:**
-  - `400 Bad Request`: Campos obrigatórios ausentes, UUID inválido, título fora de 3–100 caracteres, ou `endTime <= startTime`.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário é `BUILDING_ADMIN`.
-  - `404 Not Found`: Sala (`roomId`) não encontrada.
-  - `409 Conflict`: Sala já ocupada nesse intervalo (validado no domínio e garantido pela constraint `EXCLUDE USING gist` no PostgreSQL).
-  - `422 Unprocessable Entity`:
-    - Sala está desativada (`isActive: false`);
-    - Horário no passado (`startTime <= now`), fora da janela `08:00–23:00` (`America/Sao_Paulo`), cruzando para outro dia, duração `< 30 min` ou fora dos múltiplos de `15 min`;
-    - Capacidade excedida (`1 + convidados únicos > room.capacity`);
-    - Convidado inexistente, desativado, de outra empresa ou igual ao próprio organizador.
-
----
-
-### 4.2 Consultar Disponibilidade e Reservas da Sala por Dia
-
-- **Endpoint:** `GET /rooms/:roomId/availability?date=2026-11-29`
-- **Acesso:** Autenticado (todos os papéis)
-- **Query Params:**
-  - `date` _(obrigatório)_: Data no formato `YYYY-MM-DD` (interpretada no fuso `America/Sao_Paulo`).
-- **Comportamento de Privacidade Multi-Tenant:**
-  - Reservas `CANCELLED` não são retornadas.
-  - Reservas `CONFIRMED` da **mesma empresa do usuário** retornam todos os detalhes.
-  - Reservas `CONFIRMED` de **outras empresas** (ou vistas pelo `BUILDING_ADMIN`) vêm da view `room_occupancy` e retornam **apenas** `availability: "OCCUPIED"`, `startTime` e `endTime` (sem `bookingId`, título, organizador ou convidados).
-- **Sucesso (`200 OK`):**
-
-```json
-{
-  "roomId": "660e8400-e29b-41d4-a716-446655440001",
-  "date": "2026-11-29",
+  "date": "2026-12-01",
   "timezone": "America/Sao_Paulo",
-  "slots": [
+  "businessHours": { "opensAt": "08:00", "closesAt": "23:00" },
+  "slotMinutes": 15,
+  "rooms": [
     {
-      "availability": "OCCUPIED",
-      "startTime": "2026-11-29T11:00:00.000Z",
-      "endTime": "2026-11-29T12:00:00.000Z"
-    },
-    {
-      "availability": "CONFIRMED",
-      "bookingId": "770e8400-e29b-41d4-a716-446655440099",
-      "title": "Alinhamento Sprint Backend",
-      "startTime": "2026-11-29T13:00:00.000Z",
-      "endTime": "2026-11-29T14:30:00.000Z",
-      "organizer": {
-        "id": "550e8400-e29b-41d4-a716-446655440001",
-        "name": "Paulo Rodrigues"
-      },
-      "guests": [
+      "roomId": "0193...a1",
+      "name": "Ipe Room",
+      "capacity": 8,
+      "occupied": [
         {
-          "id": "550e8400-e29b-41d4-a716-446655440002",
-          "name": "Ana Silva"
+          "startTime": "2026-12-01T12:00:00Z",
+          "endTime": "2026-12-01T13:00:00Z",
+          "availability": "OCCUPIED",
+          "booking": null
+        },
+        {
+          "startTime": "2026-12-01T14:00:00Z",
+          "endTime": "2026-12-01T15:30:00Z",
+          "availability": "OCCUPIED",
+          "booking": {
+            "id": "0193...b7",
+            "title": "Sprint planning",
+            "organizer": { "id": "0193...", "name": "Ana Souza" },
+            "guestCount": 4
+          }
         }
-      ],
-      "allowGuestsToEdit": true,
-      "version": 1
+      ]
     }
   ]
 }
 ```
 
-- **Erros:**
-  - `400 Bad Request`: Parâmetro `date` ausente ou fora do formato `YYYY-MM-DD`.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `404 Not Found`: Sala (`roomId`) não encontrada.
+The first interval belongs to another company: booking is null, with no id, title or organizer. The second belongs to the user's company and includes the summary. For the BUILDING_ADMIN, every booking is null. CANCELLED bookings do not appear. The client computes the free slots from businessHours, slotMinutes and occupied.
 
 ---
 
-### 4.3 Atualizar Reserva
+## 5. Booking Module
 
-- **Endpoint:** `PATCH /bookings/:id`
-- **Acesso:** Autenticado — `COMPANY_ADMIN` da empresa, **Organizador** da reserva, ou **Convidado** da reserva quando `allowGuestsToEdit: true`.
-  - _Restrição ACL:_ Convidado editor pode alterar `roomId`, `title`, `startTime`, `endTime` e `guestIds`, mas **não** pode alterar `allowGuestsToEdit` nem o organizador.
-- **Body (Entrada):** _(o campo `version` é obrigatório; os demais são opcionais)_
+Five endpoints: three Commands (create, edit, cancel) and two Queries (list, get details). The BUILDING_ADMIN cannot access any of them (403).
 
-```json
+| Method and route                  | Type    | Extra headers              | Success    | Errors                                 |
+| :-------------------------------- | :------ | :------------------------- | :--------- | :------------------------------------- |
+| POST /bookings                    | Command | Idempotency-Key (optional) | 201 + ETag | 400, 401, 403, 404, 409, 422           |
+| GET /bookings                     | Query   |                            | 200        | 400, 401, 403                          |
+| GET /bookings/{bookingId}         | Query   |                            | 200 + ETag | 401, 403, 404                          |
+| PATCH /bookings/{bookingId}       | Command | If-Match (required)        | 200 + ETag | 400, 401, 403, 404, 409, 412, 422, 428 |
+| POST /bookings/{bookingId}/cancel | Command | If-Match (required)        | 200 + ETag | 401, 403, 404, 409, 412, 428           |
+
+### 5.1 Booking Representation
+
+Response shared by create, edit, cancel and get details. Only visible to users of the same company.
+
+```text
 {
+  "id": "0193...b7",
+  "roomId": "0193...a1",
+  "title": "Sprint planning",
+  "startTime": "2026-12-01T14:00:00Z",
+  "endTime": "2026-12-01T15:30:00Z",
+  "status": "CONFIRMED",
+  "organizer": { "id": "0193...", "name": "Ana Souza" },
+  "guests": [
+    { "id": "0193...", "name": "Bruno Lima" },
+    { "id": "0193...", "name": "Carla Dias" }
+  ],
+  "allowGuestsToEdit": false,
   "version": 1,
-  "title": "Alinhamento Sprint Backend (Atualizado)",
-  "startTime": "2026-11-29T13:15:00.000Z",
-  "endTime": "2026-11-29T14:45:00.000Z",
-  "guestIds": ["550e8400-e29b-41d4-a716-446655440002"],
+  "createdAt": "2026-11-27T19:45:00Z",
+  "updatedAt": "2026-11-27T19:45:00Z"
+}
+```
+
+### 5.2 POST /bookings
+
+```text
+// Request
+{
+  "roomId": "0193...a1",
+  "title": "Sprint planning",
+  "startTime": "2026-12-01T11:00:00-03:00",
+  "endTime": "2026-12-01T12:30:00-03:00",
+  "guestIds": ["0193...c2", "0193...d3"],
   "allowGuestsToEdit": false
 }
+// 201 Created, Location: /api/v1/bookings/0193...b7, ETag: "1"
 ```
 
-- **Sucesso (`200 OK`):**
+- The organizer is always the caller (taken from the token). There is no organizerId field.
+- guestIds and allowGuestsToEdit are optional (defaults [] and false). title: 3 to 100 characters after trim.
+- Possible errors, in the order they are checked:
+  - 400 VALIDATION_ERROR: format, date without offset, endTime <= startTime.
+  - 403 FORBIDDEN_ROLE: BUILDING_ADMIN.
+  - 404 ROOM_NOT_FOUND.
+  - 422 ROOM_INACTIVE, OUTSIDE_BUSINESS_HOURS, INVALID_TIME_GRANULARITY, BOOKING_TOO_SHORT, BOOKING_IN_PAST, INVALID_GUEST, ORGANIZER_CANNOT_BE_GUEST, ROOM_CAPACITY_EXCEEDED, INVALID_BOOKING_TITLE, IDEMPOTENCY_KEY_REUSED.
+  - 409 BOOKING_CONFLICT: from the domain check or from the database EXCLUDE constraint (race between two requests).
+- When there are several 422 violations, they are all returned together in errors[].
 
-```json
+### 5.3 GET /bookings
+
+The bookings of the user's company, with all details (GetCompanyBookingsQuery). To see the occupancy of other companies, use GET /availability.
+
+| Parameter     | Required | Rule                                                                 |
+| :------------ | :------- | :------------------------------------------------------------------- |
+| from, to      | Yes      | YYYY-MM-DD dates; range of up to 31 days. Otherwise: 400.            |
+| roomId        | No       | Filters by room.                                                     |
+| participant   | No       | me returns only bookings where the user is the organizer or a guest. |
+| status        | No       | CONFIRMED (default), CANCELLED or ALL.                               |
+| limit, cursor | No       | Standard pagination. Sorted by startTime ascending.                  |
+
+### 5.4 GET /bookings/{bookingId}
+
+Returns the representation and the ETag: "\<version\>" header, which the client sends back in If-Match to edit or cancel. Booking from another company: 404.
+
+### 5.5 PATCH /bookings/{bookingId}
+
+```text
+// Headers: If-Match: "1"
+// Request (send only what changes)
 {
-  "id": "770e8400-e29b-41d4-a716-446655440099",
-  "roomId": "660e8400-e29b-41d4-a716-446655440001",
-  "title": "Alinhamento Sprint Backend (Atualizado)",
-  "startTime": "2026-11-29T13:15:00.000Z",
-  "endTime": "2026-11-29T14:45:00.000Z",
-  "status": "CONFIRMED",
-  "allowGuestsToEdit": false,
-  "guestIds": ["550e8400-e29b-41d4-a716-446655440002"],
-  "version": 2,
-  "updatedAt": "2026-11-28T12:20:00.000Z"
+  "roomId": "0193...e4",
+  "startTime": "2026-12-01T15:00:00-03:00",
+  "endTime": "2026-12-01T16:00:00-03:00",
+  "title": "Sprint planning (moved)",
+  "guestIds": ["0193...c2"],
+  "allowGuestsToEdit": true
 }
+// 200 OK, ETag: "2"
 ```
 
-- **Erros:**
-  - `400 Bad Request`: Campo `version` ausente ou tipos de dados inválidos.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário não é organizador, `COMPANY_ADMIN` ou convidado com permissão; ou convidado tentando alterar `allowGuestsToEdit`.
-  - `404 Not Found`: Reserva inexistente ou pertencente a outra empresa (via RLS).
-  - `409 Conflict`:
-    - `version` enviada difere da atual no banco (edição simultânea);
-    - Novo horário conflita com outra reserva (ignorando a própria reserva na checagem).
-  - `422 Unprocessable Entity`:
-    - Reserva já começou (`startTime <= now`) ou já está `CANCELLED` (imutável);
-    - Violação de horário, capacidade, sala inativa ou convidados inválidos.
+- startTime and endTime go together: sending only one of them returns 400.
+- guestIds replaces the entire list.
+- Who can edit: the organizer, the company's COMPANY_ADMIN and a guest when allowGuestsToEdit = true.
+- Guest editor sending allowGuestsToEdit: 403 GUEST_CANNOT_CHANGE_FIELD. Anyone else without permission: 403 BOOKING_EDIT_FORBIDDEN.
+- 409 BOOKING_ALREADY_STARTED, BOOKING_ALREADY_CANCELLED or BOOKING_CONFLICT (the check ignores the booking itself).
+- 412 VERSION_MISMATCH when the If-Match is stale: the client fetches the booking again and reapplies the change. 428 IF_MATCH_REQUIRED without the header.
+- All 422 rules from creation apply to the new fields.
+
+### 5.6 POST /bookings/{bookingId}/cancel
+
+```text
+// Headers: If-Match: "2"
+// No body
+// 200 OK, ETag: "3", with the booking in "status": "CANCELLED"
+```
+
+- Who can cancel: the organizer and the company's COMPANY_ADMIN. A guest, even an editor, gets 403 BOOKING_CANCEL_FORBIDDEN.
+- 409 BOOKING_ALREADY_CANCELLED or BOOKING_ALREADY_STARTED. 412 and 428 as in PATCH.
+- It is POST .../cancel and not DELETE because the booking keeps existing; only its state changes.
 
 ---
 
-### 4.4 Cancelar Reserva
+## 6. Permission Matrix
 
-- **Endpoint:** `PATCH /bookings/:id/cancel`
-- **Acesso:** Autenticado — Apenas **Organizador** da reserva ou `COMPANY_ADMIN` da empresa (convidados **não** podem cancelar, mesmo com `allowGuestsToEdit: true`).
-- **Body (Entrada):**
+The RBAC Guard blocks the "No" cells. Whatever depends on who the organizer or guest is (edit and cancel) is decided by the Booking aggregate, not by the Guard.
 
-```json
-{
-  "version": 2
-}
-```
+| Action                                     | BUILDING_ADMIN     | COMPANY_ADMIN                          | EMPLOYEE                               | Guest with allowGuestsToEdit |
+| :----------------------------------------- | :----------------- | :------------------------------------- | :------------------------------------- | :--------------------------- |
+| Login, refresh, logout, /me                | Yes                | Yes                                    | Yes                                    | Yes                          |
+| Create and deactivate company              | Yes                | No                                     | No                                     | No                           |
+| View company                               | All                | Own only                               | No                                     | No                           |
+| Create COMPANY_ADMIN                       | Yes                | No                                     | No                                     | No                           |
+| Create and deactivate EMPLOYEE             | Yes                | Own company                            | No                                     | No                           |
+| List users                                 | All                | Own company                            | Own company (summary)                  | Own company (summary)        |
+| Create, edit, activate and deactivate room | Yes                | No                                     | No                                     | No                           |
+| List rooms                                 | Including inactive | Active                                 | Active                                 | Active                       |
+| View availability                          | Occupancy only     | Own company details, others' occupancy | Own company details, others' occupancy | Same as EMPLOYEE             |
+| Create booking                             | No                 | Yes                                    | Yes                                    | Yes                          |
+| List and view bookings                     | No                 | Own company                            | Own company                            | Own company                  |
+| Edit booking                               | No                 | Any in the company                     | Only those they organize               | Time, room, title and guests |
+| Change allowGuestsToEdit                   | No                 | Yes                                    | Only those they organize               | No                           |
+| Cancel booking                             | No                 | Any in the company                     | Only those they organize               | No                           |
 
-- **Sucesso (`200 OK`):**
+---
 
-```json
-{
-  "id": "770e8400-e29b-41d4-a716-446655440099",
-  "status": "CANCELLED",
-  "version": 3,
-  "updatedAt": "2026-11-28T12:25:00.000Z"
-}
-```
+## 7. Approved Decisions (2026-11-27)
 
-- **Erros:**
-  - `400 Bad Request`: Campo `version` ausente ou inválido.
-  - `401 Unauthorized`: Token ausente ou inválido.
-  - `403 Forbidden`: Usuário não é o organizador nem o `COMPANY_ADMIN` da empresa.
-  - `404 Not Found`: Reserva inexistente ou pertencente a outra empresa (via RLS).
-  - `409 Conflict`: Reserva já está com status `CANCELLED` ou divergência de `version`.
-  - `422 Unprocessable Entity`: Reserva já iniciou (`startTime <= now`), tornando-se imutável.
+| #   | Topic                                    | Decision                                                                                   |
+| :-- | :--------------------------------------- | :----------------------------------------------------------------------------------------- |
+| 1   | Future bookings of a deactivated company | Cascade-cancelled in the same transaction as the deactivation.                             |
+| 2   | Room capacity reduction                  | Blocked only if some future CONFIRMED booking has more participants than the new capacity. |
+| 3   | Refresh token delivery                   | In the JSON body, rotated on every use.                                                    |
+| 4   | User's first password                    | Set by whoever creates the user (MVP).                                                     |
+| 5   | Idempotency-Key on POST /bookings        | Optional.                                                                                  |

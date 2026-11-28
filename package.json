@@ -1,0 +1,19 @@
+{
+  "name": "room-reservation",
+  "version": "0.1.0",
+  "description": "Meeting room booking API for a shared corporate building, built with NestJS, DDD and CQRS.",
+  "private": true,
+  "license": "MIT",
+  "author": "Paulo Rodrigues",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "~6.0.3"
+  }
+}

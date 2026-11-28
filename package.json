@@ -10,27 +10,40 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "start:dev": "nest start --watch",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "jest --selectProjects unit",
-    "test:watch": "jest --selectProjects unit --watch",
-    "test:cov": "jest --selectProjects unit --coverage",
-    "test:e2e": "jest --selectProjects e2e"
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects unit",
+    "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects unit --watch",
+    "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects unit --coverage",
+    "test:e2e": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects e2e"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@nestjs/cli": "^12.0.15",
+    "@nestjs/testing": "^12.6.3",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.19.4",
+    "@types/supertest": "^7.2.1",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "globals": "^17.14.0",
     "jest": "^30.5.2",
     "prettier": "^3.10.1",
+    "supertest": "^7.3.2",
     "ts-jest": "^29.4.15",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.74.0"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/platform-express": "^12.6.3",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
   }
 }

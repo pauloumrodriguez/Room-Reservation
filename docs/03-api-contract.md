@@ -423,15 +423,3 @@ The RBAC Guard blocks the "No" cells. Whatever depends on who the organizer or g
 | Edit booking                               | No                 | Any in the company                     | Only those they organize               | Time, room, title and guests |
 | Change allowGuestsToEdit                   | No                 | Yes                                    | Only those they organize               | No                           |
 | Cancel booking                             | No                 | Any in the company                     | Only those they organize               | No                           |
-
----
-
-## 7. Approved Decisions (2026-11-27)
-
-| #   | Topic                                    | Decision                                                                                   |
-| :-- | :--------------------------------------- | :----------------------------------------------------------------------------------------- |
-| 1   | Future bookings of a deactivated company | Cascade-cancelled in the same transaction as the deactivation.                             |
-| 2   | Room capacity reduction                  | Blocked only if some future CONFIRMED booking has more participants than the new capacity. |
-| 3   | Refresh token delivery                   | In the JSON body, rotated on every use.                                                    |
-| 4   | User's first password                    | Set by whoever creates the user (MVP).                                                     |
-| 5   | Idempotency-Key on POST /bookings        | Optional.                                                                                  |

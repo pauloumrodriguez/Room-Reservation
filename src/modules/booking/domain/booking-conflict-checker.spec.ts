@@ -95,6 +95,24 @@ describe('BookingConflictChecker', () => {
     );
   });
 
+  it('ignores a cancelled booking', async () => {
+    const cancelled = confirmedBooking({
+      id: 'booking-3',
+      roomId: 'room-4',
+      start: '14:00',
+      end: '15:00',
+    });
+    cancelled.cancel({
+      actor: { id: 'organizer-of-booking-3', companyId: 'company-1', role: 'EMPLOYEE' },
+      expectedVersion: 1,
+      now: NOW,
+    });
+    await repository.save(cancelled);
+    const slot = slotBetween('14:00', '15:00');
+
+    await expect(checker.assertNoConflict('room-4', slot)).resolves.toBeUndefined();
+  });
+
   describe('when editing a booking', () => {
     it('ignores the booking being edited', async () => {
       const slot = slotBetween('14:00', '15:30');

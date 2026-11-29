@@ -1,7 +1,12 @@
 import { DomainError } from '../../../shared/domain/domain-error';
 import { RuleViolationsError } from '../../../shared/domain/rule-violations-error';
+import type { BookingActor } from './booking-actor';
 import { BookingTitle } from './booking-title';
+import { BookingAlreadyCancelledError } from './errors/booking-already-cancelled.error';
+import { BookingAlreadyStartedError } from './errors/booking-already-started.error';
+import { BookingCancelForbiddenError } from './errors/booking-cancel-forbidden.error';
 import { BookingInPastError } from './errors/booking-in-past.error';
+import { ConcurrentModificationError } from './errors/concurrent-modification.error';
 import { InvalidGuestError } from './errors/invalid-guest.error';
 import { OrganizerCannotBeGuestError } from './errors/organizer-cannot-be-guest.error';
 import { RoomCapacityExceededError } from './errors/room-capacity-exceeded.error';
@@ -37,6 +42,12 @@ export interface CreateBookingInput {
   guestIds: readonly string[];
   guestCandidates: readonly UserSnapshot[];
   allowGuestsToEdit: boolean;
+  now: Date;
+}
+
+export interface CancelBookingInput {
+  actor: BookingActor;
+  expectedVersion: number;
   now: Date;
 }
 
@@ -107,6 +118,43 @@ export class Booking {
       createdAt: input.now,
       updatedAt: input.now,
     });
+  }
+
+  cancel(input: CancelBookingInput): void {
+    if (!this.canBeCancelledBy(input.actor)) {
+      throw new BookingCancelForbiddenError();
+    }
+
+    this.assertVersion(input.expectedVersion);
+    this.assertStillChangeable(input.now);
+
+    this.props.status = 'CANCELLED';
+    this.props.version += 1;
+    this.props.updatedAt = input.now;
+  }
+
+  private canBeCancelledBy(actor: BookingActor): boolean {
+    const isOrganizer = actor.id === this.props.organizerId;
+    const isAdminOfTheCompany =
+      actor.role === 'COMPANY_ADMIN' && actor.companyId === this.props.companyId;
+
+    return isOrganizer || isAdminOfTheCompany;
+  }
+
+  private assertVersion(expectedVersion: number): void {
+    if (expectedVersion !== this.props.version) {
+      throw new ConcurrentModificationError();
+    }
+  }
+
+  private assertStillChangeable(now: Date): void {
+    if (this.props.status === 'CANCELLED') {
+      throw new BookingAlreadyCancelledError();
+    }
+
+    if (now.getTime() >= this.props.slot.startTime.getTime()) {
+      throw new BookingAlreadyStartedError();
+    }
   }
 
   get id(): string {

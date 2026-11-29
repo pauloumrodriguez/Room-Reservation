@@ -4,7 +4,9 @@ import type { BookingTitle } from './booking-title';
 import { BookingAlreadyCancelledError } from './errors/booking-already-cancelled.error';
 import { BookingAlreadyStartedError } from './errors/booking-already-started.error';
 import { BookingCancelForbiddenError } from './errors/booking-cancel-forbidden.error';
+import { BookingEditForbiddenError } from './errors/booking-edit-forbidden.error';
 import { ConcurrentModificationError } from './errors/concurrent-modification.error';
+import { GuestCannotChangeFieldError } from './errors/guest-cannot-change-field.error';
 import type { TimeSlot } from './time-slot';
 import { validateBooking } from './validate-booking';
 
@@ -28,6 +30,24 @@ export interface CancelBookingInput {
   expectedVersion: number;
   now: Date;
 }
+
+export interface BookingChanges {
+  time?: { startTime: Date; endTime: Date };
+  title?: string;
+  guestIds?: readonly string[];
+  allowGuestsToEdit?: boolean;
+}
+
+export interface EditBookingInput {
+  actor: BookingActor;
+  expectedVersion: number;
+  now: Date;
+  room: RoomSnapshot;
+  guestCandidates: readonly UserSnapshot[];
+  changes: BookingChanges;
+}
+
+type EditAccess = 'FULL' | 'GUEST_ONLY' | 'NONE';
 
 interface BookingProps {
   id: string;
@@ -76,8 +96,44 @@ export class Booking {
     });
   }
 
+  edit(input: EditBookingInput): void {
+    const access = this.editAccessOf(input.actor);
+
+    if (access === 'NONE') {
+      throw new BookingEditForbiddenError();
+    }
+
+    if (access === 'GUEST_ONLY' && input.changes.allowGuestsToEdit !== undefined) {
+      throw new GuestCannotChangeFieldError();
+    }
+
+    this.assertVersion(input.expectedVersion);
+    this.assertStillChangeable(input.now);
+
+    const { changes } = input;
+    const { slot, title, guestIds } = validateBooking({
+      organizer: { id: this.props.organizerId, companyId: this.props.companyId },
+      room: input.room,
+      startTime: changes.time?.startTime ?? this.props.slot.startTime,
+      endTime: changes.time?.endTime ?? this.props.slot.endTime,
+      title: changes.title ?? this.props.title.value,
+      guestIds: changes.guestIds ?? this.props.guestIds,
+      guestCandidates: input.guestCandidates,
+      shouldValidateGuests: changes.guestIds !== undefined,
+      now: input.now,
+    });
+
+    this.props.roomId = input.room.id;
+    this.props.slot = slot;
+    this.props.title = title;
+    this.props.guestIds = guestIds;
+    this.props.allowGuestsToEdit = changes.allowGuestsToEdit ?? this.props.allowGuestsToEdit;
+    this.props.version += 1;
+    this.props.updatedAt = input.now;
+  }
+
   cancel(input: CancelBookingInput): void {
-    if (!this.canBeCancelledBy(input.actor)) {
+    if (!this.hasFullAccess(input.actor)) {
       throw new BookingCancelForbiddenError();
     }
 
@@ -89,7 +145,19 @@ export class Booking {
     this.props.updatedAt = input.now;
   }
 
-  private canBeCancelledBy(actor: BookingActor): boolean {
+  private editAccessOf(actor: BookingActor): EditAccess {
+    if (this.hasFullAccess(actor)) {
+      return 'FULL';
+    }
+
+    if (this.props.allowGuestsToEdit && this.props.guestIds.includes(actor.id)) {
+      return 'GUEST_ONLY';
+    }
+
+    return 'NONE';
+  }
+
+  private hasFullAccess(actor: BookingActor): boolean {
     const isOrganizer = actor.id === this.props.organizerId;
     const isAdminOfTheCompany =
       actor.role === 'COMPANY_ADMIN' && actor.companyId === this.props.companyId;

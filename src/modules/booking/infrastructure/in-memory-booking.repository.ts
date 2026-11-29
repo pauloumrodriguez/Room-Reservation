@@ -10,6 +10,10 @@ export class InMemoryBookingRepository implements BookingRepository {
     return Promise.resolve();
   }
 
+  findById(bookingId: string): Promise<Booking | undefined> {
+    return Promise.resolve(this.bookings.get(bookingId));
+  }
+
   existsConfirmedOverlapping(
     roomId: string,
     slot: TimeSlot,

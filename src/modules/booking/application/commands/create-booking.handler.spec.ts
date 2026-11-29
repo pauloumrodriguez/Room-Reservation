@@ -1,0 +1,129 @@
+import { RuleViolationsError } from '../../../../shared/domain/rule-violations-error';
+import { RoomNotFoundError } from '../../../room/domain/errors/room-not-found.error';
+import { Booking } from '../../domain/booking';
+import type { RoomSnapshot, UserSnapshot } from '../../domain/booking-snapshots';
+import { BookingConflictError } from '../../domain/errors/booking-conflict.error';
+import { InMemoryBookingRepository } from '../../infrastructure/in-memory-booking.repository';
+import { CreateBookingCommand, type CreateBookingData } from './create-booking.command';
+import { CreateBookingHandler } from './create-booking.handler';
+
+const NOW = new Date('2026-11-30T12:00:00Z');
+const organizer = { id: 'organizer-1', companyId: 'company-1' };
+const activeRoom: RoomSnapshot = { id: 'room-1', capacity: 10, isActive: true };
+
+function command(overrides: Partial<CreateBookingData> = {}): CreateBookingCommand {
+  return new CreateBookingCommand({
+    organizer,
+    roomId: 'room-1',
+    title: 'Sprint planning',
+    // 11:00 to 12:00 in Sao Paulo
+    startTime: new Date('2026-12-01T14:00:00Z'),
+    endTime: new Date('2026-12-01T15:00:00Z'),
+    guestIds: [],
+    allowGuestsToEdit: false,
+    ...overrides,
+  });
+}
+
+function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] } = {}) {
+  const roomList = options.rooms ?? [activeRoom];
+  const userList = options.users ?? [];
+
+  const bookings = new InMemoryBookingRepository();
+  const handler = new CreateBookingHandler(
+    bookings,
+    { findById: (roomId) => Promise.resolve(roomList.find((room) => room.id === roomId)) },
+    { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
+    { now: () => NOW },
+    { generate: () => 'booking-1' },
+  );
+
+  return { handler, bookings };
+}
+
+async function violationCodesOf(action: () => Promise<unknown>): Promise<string[]> {
+  try {
+    await action();
+  } catch (error) {
+    if (error instanceof RuleViolationsError) {
+      return error.violations.map((violation) => violation.code);
+    }
+    throw error;
+  }
+  return [];
+}
+
+describe('CreateBookingHandler', () => {
+  it('creates a confirmed booking for the organizer, saves it and returns its id', async () => {
+    const { handler, bookings } = setup();
+
+    const bookingId = await handler.execute(command());
+
+    const saved = await bookings.findById(bookingId);
+    expect(bookingId).toBe('booking-1');
+    expect(saved?.status).toBe('CONFIRMED');
+    expect(saved?.roomId).toBe('room-1');
+    expect(saved?.organizerId).toBe('organizer-1');
+    expect(saved?.companyId).toBe('company-1');
+    expect(saved?.createdAt).toEqual(NOW);
+  });
+
+  it('saves the guests, who are looked up in the user directory', async () => {
+    const guest = { id: 'guest-1', companyId: 'company-1', isActive: true };
+    const { handler, bookings } = setup({ users: [guest] });
+
+    const bookingId = await handler.execute(command({ guestIds: ['guest-1'] }));
+
+    const saved = await bookings.findById(bookingId);
+    expect(saved?.guestIds).toEqual(['guest-1']);
+  });
+
+  it('rejects a room that does not exist and saves nothing', async () => {
+    const { handler, bookings } = setup({ rooms: [] });
+
+    await expect(handler.execute(command())).rejects.toBeInstanceOf(RoomNotFoundError);
+    expect(await bookings.findById('booking-1')).toBeUndefined();
+  });
+
+  it('reports every broken rule at once and saves nothing', async () => {
+    const inactiveRoom = { ...activeRoom, isActive: false };
+    const { handler, bookings } = setup({ rooms: [inactiveRoom] });
+
+    const codes = await violationCodesOf(() => handler.execute(command({ title: 'ab' })));
+
+    expect(codes).toEqual(['ROOM_INACTIVE', 'INVALID_BOOKING_TITLE']);
+    expect(await bookings.findById('booking-1')).toBeUndefined();
+  });
+
+  it('rejects a guest from another company', async () => {
+    const outsider = { id: 'outsider', companyId: 'company-2', isActive: true };
+    const { handler } = setup({ users: [outsider] });
+
+    const codes = await violationCodesOf(() =>
+      handler.execute(command({ guestIds: ['outsider'] })),
+    );
+
+    expect(codes).toEqual(['INVALID_GUEST']);
+  });
+
+  it('rejects a booking that overlaps a confirmed one and saves nothing', async () => {
+    const { handler, bookings } = setup();
+    await bookings.save(
+      Booking.create({
+        id: 'existing-booking',
+        organizer: { id: 'organizer-2', companyId: 'company-2' },
+        room: activeRoom,
+        title: 'Other meeting',
+        startTime: new Date('2026-12-01T14:30:00Z'),
+        endTime: new Date('2026-12-01T15:30:00Z'),
+        guestIds: [],
+        guestCandidates: [],
+        allowGuestsToEdit: false,
+        now: NOW,
+      }),
+    );
+
+    await expect(handler.execute(command())).rejects.toBeInstanceOf(BookingConflictError);
+    expect(await bookings.findById('booking-1')).toBeUndefined();
+  });
+});

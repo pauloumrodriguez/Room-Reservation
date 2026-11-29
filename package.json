@@ -1,6 +1,6 @@
 {
   "name": "room-reservation",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Meeting room booking API for a shared corporate building, built with NestJS, DDD and CQRS.",
   "private": true,
   "license": "MIT",

@@ -1,36 +1,14 @@
-import { DomainError } from '../../../shared/domain/domain-error';
-import { RuleViolationsError } from '../../../shared/domain/rule-violations-error';
 import type { BookingActor } from './booking-actor';
-import { BookingTitle } from './booking-title';
+import type { OrganizerSnapshot, RoomSnapshot, UserSnapshot } from './booking-snapshots';
+import type { BookingTitle } from './booking-title';
 import { BookingAlreadyCancelledError } from './errors/booking-already-cancelled.error';
 import { BookingAlreadyStartedError } from './errors/booking-already-started.error';
 import { BookingCancelForbiddenError } from './errors/booking-cancel-forbidden.error';
-import { BookingInPastError } from './errors/booking-in-past.error';
 import { ConcurrentModificationError } from './errors/concurrent-modification.error';
-import { InvalidGuestError } from './errors/invalid-guest.error';
-import { OrganizerCannotBeGuestError } from './errors/organizer-cannot-be-guest.error';
-import { RoomCapacityExceededError } from './errors/room-capacity-exceeded.error';
-import { RoomInactiveError } from './errors/room-inactive.error';
-import { TimeSlot } from './time-slot';
+import type { TimeSlot } from './time-slot';
+import { validateBooking } from './validate-booking';
 
 export type BookingStatus = 'CONFIRMED' | 'CANCELLED';
-
-export interface OrganizerSnapshot {
-  id: string;
-  companyId: string;
-}
-
-export interface RoomSnapshot {
-  id: string;
-  capacity: number;
-  isActive: boolean;
-}
-
-export interface UserSnapshot {
-  id: string;
-  companyId: string;
-  isActive: boolean;
-}
 
 export interface CreateBookingInput {
   id: string;
@@ -70,39 +48,17 @@ export class Booking {
   private constructor(private readonly props: BookingProps) {}
 
   static create(input: CreateBookingInput): Booking {
-    const violations: DomainError[] = [];
-
-    if (!input.room.isActive) {
-      violations.push(new RoomInactiveError());
-    }
-
-    const slot = attempt(() => TimeSlot.create(input.startTime, input.endTime), violations);
-
-    if (input.startTime.getTime() < input.now.getTime()) {
-      violations.push(new BookingInPastError());
-    }
-
-    const guestIds = [...new Set(input.guestIds)];
-    const organizerIsGuest = guestIds.includes(input.organizer.id);
-    const otherGuestIds = guestIds.filter((guestId) => guestId !== input.organizer.id);
-
-    if (otherGuestIds.some((guestId) => !isValidGuest(guestId, input))) {
-      violations.push(new InvalidGuestError());
-    }
-
-    if (organizerIsGuest) {
-      violations.push(new OrganizerCannotBeGuestError());
-    }
-
-    if (1 + otherGuestIds.length > input.room.capacity) {
-      violations.push(new RoomCapacityExceededError());
-    }
-
-    const title = attempt(() => BookingTitle.create(input.title), violations);
-
-    if (violations.length > 0 || slot === undefined || title === undefined) {
-      throw new RuleViolationsError(violations);
-    }
+    const { slot, title, guestIds } = validateBooking({
+      organizer: input.organizer,
+      room: input.room,
+      startTime: input.startTime,
+      endTime: input.endTime,
+      title: input.title,
+      guestIds: input.guestIds,
+      guestCandidates: input.guestCandidates,
+      shouldValidateGuests: true,
+      now: input.now,
+    });
 
     return new Booking({
       id: input.id,
@@ -203,31 +159,5 @@ export class Booking {
 
   get updatedAt(): Date {
     return this.props.updatedAt;
-  }
-}
-
-function isValidGuest(guestId: string, input: CreateBookingInput): boolean {
-  const candidate = input.guestCandidates.find((user) => user.id === guestId);
-
-  return (
-    candidate !== undefined &&
-    candidate.isActive &&
-    candidate.companyId === input.organizer.companyId
-  );
-}
-
-function attempt<T>(build: () => T, violations: DomainError[]): T | undefined {
-  try {
-    return build();
-  } catch (error) {
-    if (error instanceof RuleViolationsError) {
-      violations.push(...error.violations);
-      return undefined;
-    }
-    if (error instanceof DomainError) {
-      violations.push(error);
-      return undefined;
-    }
-    throw error;
   }
 }

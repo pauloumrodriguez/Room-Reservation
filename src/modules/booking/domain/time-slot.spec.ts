@@ -159,4 +159,52 @@ describe('TimeSlot', () => {
       'BOOKING_TOO_SHORT',
     ]);
   });
+
+  describe('overlaps', () => {
+    function slotBetween(start: string, end: string): TimeSlot {
+      return TimeSlot.create(
+        new Date(`2026-12-01T${start}:00Z`),
+        new Date(`2026-12-01T${end}:00Z`),
+      );
+    }
+
+    it('overlaps a slot that starts inside it', () => {
+      const slot = slotBetween('14:00', '15:00');
+      const other = slotBetween('14:30', '15:30');
+
+      expect(slot.overlaps(other)).toBe(true);
+      expect(other.overlaps(slot)).toBe(true);
+    });
+
+    it('overlaps a slot that is fully contained in it', () => {
+      const slot = slotBetween('14:00', '17:00');
+      const other = slotBetween('15:00', '16:00');
+
+      expect(slot.overlaps(other)).toBe(true);
+      expect(other.overlaps(slot)).toBe(true);
+    });
+
+    it('overlaps an identical slot', () => {
+      const slot = slotBetween('14:00', '15:00');
+      const other = slotBetween('14:00', '15:00');
+
+      expect(slot.overlaps(other)).toBe(true);
+    });
+
+    it('does not overlap a slot that starts exactly when it ends', () => {
+      const slot = slotBetween('14:00', '15:00');
+      const other = slotBetween('15:00', '16:00');
+
+      expect(slot.overlaps(other)).toBe(false);
+      expect(other.overlaps(slot)).toBe(false);
+    });
+
+    it('does not overlap a slot that is far apart', () => {
+      const slot = slotBetween('14:00', '15:00');
+      const other = slotBetween('17:00', '18:00');
+
+      expect(slot.overlaps(other)).toBe(false);
+      expect(other.overlaps(slot)).toBe(false);
+    });
+  });
 });

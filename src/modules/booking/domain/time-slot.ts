@@ -37,6 +37,13 @@ export class TimeSlot {
 
     return new TimeSlot(startTime, endTime);
   }
+
+  overlaps(other: TimeSlot): boolean {
+    return (
+      this.startTime.getTime() < other.endTime.getTime() &&
+      this.endTime.getTime() > other.startTime.getTime()
+    );
+  }
 }
 
 function isWithinBuildingHours(startTime: Date, endTime: Date): boolean {

@@ -1,0 +1,154 @@
+generator client {
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  moduleFormat    = "cjs"
+  previewFeatures = ["partialIndexes"]
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Only the tables and columns the client needs are described here. The CHECK and
+// EXCLUDE constraints, the lower() indexes, Row-Level Security, the room_occupancy
+// view, the functions and the grants live in the SQL of the migrations.
+
+enum UserRole {
+  BUILDING_ADMIN
+  COMPANY_ADMIN
+  EMPLOYEE
+
+  @@map("user_role")
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+
+  @@map("booking_status")
+}
+
+model Company {
+  id            String    @id @db.Uuid
+  name          String    @db.VarChar(120)
+  isActive      Boolean   @default(true) @map("is_active")
+  deactivatedAt DateTime? @map("deactivated_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  users           User[]
+  bookings        Booking[]
+  idempotencyKeys IdempotencyKey[]
+
+  @@map("companies")
+}
+
+model User {
+  id            String    @id @db.Uuid
+  companyId     String?   @map("company_id") @db.Uuid
+  name          String    @db.VarChar(120)
+  email         String    @db.VarChar(254)
+  passwordHash  String    @map("password_hash")
+  role          UserRole
+  isActive      Boolean   @default(true) @map("is_active")
+  deactivatedAt DateTime? @map("deactivated_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  company           Company?         @relation(fields: [companyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  organizedBookings Booking[]
+  guestOf           BookingGuest[]
+  refreshTokens     RefreshToken[]
+  idempotencyKeys   IdempotencyKey[]
+
+  @@unique([id, companyId], map: "users_id_company_uq")
+  @@index([companyId], map: "users_company_active_idx", where: raw("is_active"))
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  familyId  String    @map("family_id") @db.Uuid
+  tokenHash String    @unique(map: "refresh_tokens_hash_uq") @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([familyId], map: "refresh_tokens_family_idx")
+  @@index([userId], map: "refresh_tokens_user_open_idx", where: raw("(revoked_at IS NULL)"))
+  @@map("refresh_tokens")
+}
+
+model Room {
+  id        String   @id @db.Uuid
+  name      String   @db.VarChar(60)
+  capacity  Int      @db.SmallInt
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  bookings Booking[]
+
+  @@map("rooms")
+}
+
+model Booking {
+  id                String        @id @db.Uuid
+  companyId         String        @map("company_id") @db.Uuid
+  roomId            String        @map("room_id") @db.Uuid
+  organizerId       String        @map("organizer_id") @db.Uuid
+  title             String        @db.VarChar(100)
+  startTime         DateTime      @map("start_time") @db.Timestamptz(6)
+  endTime           DateTime      @map("end_time") @db.Timestamptz(6)
+  status            BookingStatus @default(CONFIRMED)
+  allowGuestsToEdit Boolean       @default(false) @map("allow_guests_to_edit")
+  version           Int           @default(1)
+  cancelledAt       DateTime?     @map("cancelled_at") @db.Timestamptz(6)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  guests    BookingGuest[]
+  company   Company        @relation(fields: [companyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  organizer User           @relation(fields: [organizerId, companyId], references: [id, companyId], onDelete: NoAction, onUpdate: NoAction, map: "bookings_organizer_fk")
+  room      Room           @relation(fields: [roomId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([id, companyId], map: "bookings_id_company_uq")
+  @@index([companyId, startTime], map: "bookings_company_start_idx")
+  @@index([organizerId, startTime], map: "bookings_organizer_confirmed_idx", where: raw("(status = 'CONFIRMED'::booking_status)"))
+  @@map("bookings")
+}
+
+model BookingGuest {
+  bookingId String @map("booking_id") @db.Uuid
+  userId    String @map("user_id") @db.Uuid
+  companyId String @map("company_id") @db.Uuid
+
+  booking Booking @relation(fields: [bookingId, companyId], references: [id, companyId], onDelete: Cascade, onUpdate: NoAction, map: "booking_guests_booking_fk")
+  user    User    @relation(fields: [userId, companyId], references: [id, companyId], onDelete: NoAction, onUpdate: NoAction, map: "booking_guests_user_fk")
+
+  @@id([bookingId, userId])
+  @@index([userId], map: "booking_guests_user_idx")
+  @@map("booking_guests")
+}
+
+model IdempotencyKey {
+  userId         String   @map("user_id") @db.Uuid
+  key            String   @db.Uuid
+  companyId      String   @map("company_id") @db.Uuid
+  requestHash    String   @map("request_hash") @db.Char(64)
+  responseStatus Int?     @map("response_status") @db.SmallInt
+  responseBody   Json?    @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user    User    @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([userId, key])
+  @@index([expiresAt], map: "idempotency_keys_expires_idx")
+  @@map("idempotency_keys")
+}

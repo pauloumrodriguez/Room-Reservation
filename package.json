@@ -21,8 +21,11 @@
     "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects unit --watch",
     "test:cov": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects unit --coverage",
     "test:e2e": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects e2e",
+    "test:int": "node --experimental-vm-modules node_modules/jest/bin/jest.js --selectProjects integration --runInBand",
     "db:up": "docker compose up -d --wait",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "db:migrate": "prisma migrate deploy",
+    "postinstall": "prisma generate"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -36,6 +39,7 @@
     "globals": "^17.14.0",
     "jest": "^30.5.2",
     "prettier": "^3.10.1",
+    "prisma": "^7.10.1",
     "supertest": "^7.3.2",
     "ts-jest": "^29.4.15",
     "typescript": "~6.0.3",
@@ -45,6 +49,8 @@
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-express": "^12.6.3",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
   }

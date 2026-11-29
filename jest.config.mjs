@@ -12,6 +12,10 @@ const baseProject = {
   transform: {
     '^.+\\.ts$': ['ts-jest', tsJestOptions],
   },
+  // The generated Prisma Client imports its own files with a .js extension.
+  moduleNameMapper: {
+    '^(\\.{1,2}/.*)\\.js$': '$1',
+  },
 };
 
 /** @type {import('jest').Config} */
@@ -27,8 +31,14 @@ const config = {
       displayName: 'e2e',
       testMatch: ['<rootDir>/test/**/*.e2e-spec.ts'],
     },
+    {
+      ...baseProject,
+      displayName: 'integration',
+      testMatch: ['<rootDir>/test/integration/**/*.int-spec.ts'],
+      globalSetup: '<rootDir>/test/integration/global-setup.ts',
+    },
   ],
-  collectCoverageFrom: ['src/**/*.ts', '!src/main.ts'],
+  collectCoverageFrom: ['src/**/*.ts', '!src/main.ts', '!src/generated/**'],
   coverageDirectory: 'coverage',
 };
 

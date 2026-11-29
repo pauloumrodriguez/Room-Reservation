@@ -1,0 +1,132 @@
+import {
+  EXCLUSION_VIOLATION,
+  postgresErrorCode,
+} from '../../../shared/infrastructure/database/postgres-error-code';
+import type {
+  TenantDatabase,
+  TenantTransaction,
+} from '../../../shared/infrastructure/database/tenant-database';
+import { Booking, type BookingState } from '../domain/booking';
+import type { BookingRepository } from '../domain/booking.repository';
+import { BookingConflictError } from '../domain/errors/booking-conflict.error';
+import { ConcurrentModificationError } from '../domain/errors/concurrent-modification.error';
+import type { TimeSlot } from '../domain/time-slot';
+
+export class PrismaBookingRepository implements BookingRepository {
+  constructor(private readonly database: TenantDatabase) {}
+
+  async save(booking: Booking): Promise<void> {
+    const state = booking.toState();
+
+    try {
+      await this.database.transaction(async (tx) => {
+        await (state.version === 1 ? insert(tx, state) : update(tx, state));
+        await replaceGuests(tx, state);
+      });
+    } catch (error) {
+      // The EXCLUDE constraint is the last word on overlaps: it also catches the
+      // race between two requests that both passed the conflict check.
+      if (postgresErrorCode(error) === EXCLUSION_VIOLATION) {
+        throw new BookingConflictError();
+      }
+
+      throw error;
+    }
+  }
+
+  async findById(bookingId: string): Promise<Booking | undefined> {
+    const row = await this.database.transaction((tx) =>
+      tx.booking.findUnique({
+        where: { id: bookingId },
+        include: { guests: { select: { userId: true }, orderBy: { userId: 'asc' } } },
+      }),
+    );
+
+    if (row === null) {
+      return undefined;
+    }
+
+    return Booking.restore({
+      id: row.id,
+      roomId: row.roomId,
+      organizerId: row.organizerId,
+      companyId: row.companyId,
+      title: row.title,
+      startTime: row.startTime,
+      endTime: row.endTime,
+      guestIds: row.guests.map((guest) => guest.userId),
+      allowGuestsToEdit: row.allowGuestsToEdit,
+      status: row.status,
+      version: row.version,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    });
+  }
+
+  // room_has_conflict() looks at every company's bookings but only answers true or false.
+  async existsConfirmedOverlapping(
+    roomId: string,
+    slot: TimeSlot,
+    excludedBookingId?: string,
+  ): Promise<boolean> {
+    const rows = await this.database.transaction(
+      (tx) => tx.$queryRaw<{ hasConflict: boolean }[]>`
+        SELECT room_has_conflict(${roomId}::uuid, ${slot.startTime}::timestamptz,
+                                 ${slot.endTime}::timestamptz,
+                                 ${excludedBookingId ?? null}::uuid) AS "hasConflict"`,
+    );
+
+    return rows[0]?.hasConflict === true;
+  }
+}
+
+function changesOf(state: BookingState) {
+  return {
+    roomId: state.roomId,
+    title: state.title,
+    startTime: state.startTime,
+    endTime: state.endTime,
+    status: state.status,
+    allowGuestsToEdit: state.allowGuestsToEdit,
+    version: state.version,
+    cancelledAt: state.status === 'CANCELLED' ? state.updatedAt : null,
+    updatedAt: state.updatedAt,
+  };
+}
+
+// A booking starts at version 1 and every edit or cancellation adds exactly 1.
+async function insert(tx: TenantTransaction, state: BookingState): Promise<void> {
+  await tx.booking.create({
+    data: {
+      ...changesOf(state),
+      id: state.id,
+      companyId: state.companyId,
+      organizerId: state.organizerId,
+      createdAt: state.createdAt,
+    },
+  });
+}
+
+// The WHERE on the previous version is the optimistic lock: if another request
+// saved first, no row matches and the change is refused instead of overwriting it.
+async function update(tx: TenantTransaction, state: BookingState): Promise<void> {
+  const { count } = await tx.booking.updateMany({
+    where: { id: state.id, version: state.version - 1 },
+    data: changesOf(state),
+  });
+
+  if (count === 0) {
+    throw new ConcurrentModificationError();
+  }
+}
+
+async function replaceGuests(tx: TenantTransaction, state: BookingState): Promise<void> {
+  await tx.bookingGuest.deleteMany({ where: { bookingId: state.id } });
+  await tx.bookingGuest.createMany({
+    data: state.guestIds.map((userId) => ({
+      bookingId: state.id,
+      userId,
+      companyId: state.companyId,
+    })),
+  });
+}

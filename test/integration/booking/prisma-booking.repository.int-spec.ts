@@ -1,0 +1,292 @@
+import type { PrismaClient } from '../../../src/generated/prisma/client';
+import type { BookingActor } from '../../../src/modules/booking/domain/booking-actor';
+import { Booking } from '../../../src/modules/booking/domain/booking';
+import { BookingConflictError } from '../../../src/modules/booking/domain/errors/booking-conflict.error';
+import { ConcurrentModificationError } from '../../../src/modules/booking/domain/errors/concurrent-modification.error';
+import { TimeSlot } from '../../../src/modules/booking/domain/time-slot';
+import { PrismaBookingRepository } from '../../../src/modules/booking/infrastructure/prisma-booking.repository';
+import {
+  TenantContext,
+  type Tenant,
+} from '../../../src/shared/infrastructure/database/tenant-context';
+import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
+import {
+  ACME_EMPLOYEE,
+  ACME_GUEST_ID,
+  ACME_ID,
+  ACME_ORGANIZER_ID,
+  ACME_OTHER_GUEST_ID,
+  BETA_EMPLOYEE,
+  BETA_ID,
+  BETA_ORGANIZER_ID,
+  MAIN_ROOM_ID,
+  SMALL_ROOM_ID,
+  seedBuilding,
+} from '../seed';
+import { clearDatabase, connect } from '../test-database';
+
+const NOW = new Date('2026-11-30T12:00:00Z');
+const LATER = new Date('2026-11-30T13:00:00Z');
+const ACME_ORGANIZER: BookingActor = {
+  id: ACME_ORGANIZER_ID,
+  companyId: ACME_ID,
+  role: 'EMPLOYEE',
+};
+
+// Times are UTC; 14:00Z is 11:00 in the building, inside business hours.
+function at(time: string): Date {
+  return new Date(`2026-12-01T${time}:00Z`);
+}
+
+function acmeBooking(options: { id: string; start: string; end: string; guestIds?: string[] }) {
+  return Booking.create({
+    id: options.id,
+    organizer: { id: ACME_ORGANIZER_ID, companyId: ACME_ID },
+    room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
+    title: 'Weekly sync',
+    startTime: at(options.start),
+    endTime: at(options.end),
+    guestIds: options.guestIds ?? [],
+    guestCandidates: [
+      { id: ACME_GUEST_ID, companyId: ACME_ID, isActive: true },
+      { id: ACME_OTHER_GUEST_ID, companyId: ACME_ID, isActive: true },
+    ],
+    allowGuestsToEdit: false,
+    now: NOW,
+  });
+}
+
+function betaBooking(options: { id: string; start: string; end: string }) {
+  return Booking.create({
+    id: options.id,
+    organizer: { id: BETA_ORGANIZER_ID, companyId: BETA_ID },
+    room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
+    title: 'Beta planning',
+    startTime: at(options.start),
+    endTime: at(options.end),
+    guestIds: [],
+    guestCandidates: [],
+    allowGuestsToEdit: false,
+    now: NOW,
+  });
+}
+
+const BOOKING_1 = '40000000-0000-4000-8000-000000000001';
+const BOOKING_2 = '40000000-0000-4000-8000-000000000002';
+const UNKNOWN_BOOKING = '40000000-0000-4000-8000-000000000099';
+
+describe('PrismaBookingRepository', () => {
+  let prisma: PrismaClient;
+  let context: TenantContext;
+  let repository: PrismaBookingRepository;
+
+  const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> => context.run(tenant, work);
+
+  const load = async (bookingId: string): Promise<Booking> => {
+    const booking = await as(ACME_EMPLOYEE, () => repository.findById(bookingId));
+
+    if (booking === undefined) {
+      throw new Error(`Booking ${bookingId} was not stored.`);
+    }
+
+    return booking;
+  };
+
+  beforeAll(() => {
+    prisma = connect();
+    context = new TenantContext();
+    repository = new PrismaBookingRepository(new TenantDatabase(prisma, context));
+  });
+
+  beforeEach(async () => {
+    await clearDatabase(prisma);
+    await seedBuilding(prisma);
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+  });
+
+  describe('save and findById', () => {
+    it('stores a new booking with its guests', async () => {
+      const booking = acmeBooking({
+        id: BOOKING_1,
+        start: '14:00',
+        end: '15:00',
+        // Already in id order, which is the order findById returns the guests in.
+        guestIds: [ACME_GUEST_ID, ACME_OTHER_GUEST_ID],
+      });
+
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+
+      expect((await load(BOOKING_1)).toState()).toEqual(booking.toState());
+    });
+
+    it('stores an edit, including the new guest list', async () => {
+      const booking = acmeBooking({
+        id: BOOKING_1,
+        start: '14:00',
+        end: '15:00',
+        guestIds: [ACME_GUEST_ID],
+      });
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+
+      booking.edit({
+        actor: ACME_ORGANIZER,
+        expectedVersion: 1,
+        now: LATER,
+        room: { id: SMALL_ROOM_ID, capacity: 4, isActive: true },
+        guestCandidates: [{ id: ACME_OTHER_GUEST_ID, companyId: ACME_ID, isActive: true }],
+        changes: {
+          title: 'Quarterly review',
+          time: { startTime: at('16:00'), endTime: at('17:30') },
+          guestIds: [ACME_OTHER_GUEST_ID],
+        },
+      });
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+
+      expect((await load(BOOKING_1)).toState()).toEqual(booking.toState());
+    });
+
+    it('stores a cancellation and records when it happened', async () => {
+      const booking = acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' });
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+
+      booking.cancel({ actor: ACME_ORGANIZER, expectedVersion: 1, now: LATER });
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+      const found = await load(BOOKING_1);
+      const row = await prisma.booking.findUniqueOrThrow({ where: { id: BOOKING_1 } });
+
+      expect(found.toState()).toEqual(booking.toState());
+      expect(row.cancelledAt).toEqual(LATER);
+    });
+
+    it('rejects a change made on top of an outdated version', async () => {
+      await as(ACME_EMPLOYEE, () =>
+        repository.save(acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' })),
+      );
+      const first = await load(BOOKING_1);
+      const second = await load(BOOKING_1);
+      const rename = (booking: Booking, title: string): Booking => {
+        booking.edit({
+          actor: ACME_ORGANIZER,
+          expectedVersion: 1,
+          now: LATER,
+          room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
+          guestCandidates: [],
+          changes: { title },
+        });
+        return booking;
+      };
+
+      await as(ACME_EMPLOYEE, () => repository.save(rename(first, 'First edit')));
+      const staleSave = as(ACME_EMPLOYEE, () => repository.save(rename(second, 'Second edit')));
+
+      await expect(staleSave).rejects.toBeInstanceOf(ConcurrentModificationError);
+      expect((await load(BOOKING_1)).title.value).toBe('First edit');
+    });
+
+    it('rejects an overlapping booking even if nobody checked for conflicts first', async () => {
+      await as(ACME_EMPLOYEE, () =>
+        repository.save(acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' })),
+      );
+
+      const overlapping = betaBooking({ id: BOOKING_2, start: '14:30', end: '15:30' });
+
+      await expect(as(BETA_EMPLOYEE, () => repository.save(overlapping))).rejects.toBeInstanceOf(
+        BookingConflictError,
+      );
+    });
+
+    it('rejects an edit that moves a booking onto another one', async () => {
+      await as(ACME_EMPLOYEE, () =>
+        repository.save(acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' })),
+      );
+      const booking = acmeBooking({ id: BOOKING_2, start: '16:00', end: '17:00' });
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+
+      booking.edit({
+        actor: ACME_ORGANIZER,
+        expectedVersion: 1,
+        now: LATER,
+        room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
+        guestCandidates: [],
+        changes: { time: { startTime: at('14:30'), endTime: at('15:30') } },
+      });
+
+      await expect(as(ACME_EMPLOYEE, () => repository.save(booking))).rejects.toBeInstanceOf(
+        BookingConflictError,
+      );
+    });
+
+    it('does not find a booking of another company', async () => {
+      await as(ACME_EMPLOYEE, () =>
+        repository.save(acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' })),
+      );
+
+      const found = await as(BETA_EMPLOYEE, () => repository.findById(BOOKING_1));
+
+      expect(found).toBeUndefined();
+    });
+
+    it('returns undefined for an unknown booking', async () => {
+      const found = await as(ACME_EMPLOYEE, () => repository.findById(UNKNOWN_BOOKING));
+
+      expect(found).toBeUndefined();
+    });
+  });
+
+  describe('existsConfirmedOverlapping', () => {
+    const slot = (start: string, end: string) => TimeSlot.create(at(start), at(end));
+
+    beforeEach(async () => {
+      await as(ACME_EMPLOYEE, () =>
+        repository.save(acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' })),
+      );
+    });
+
+    it('sees an overlapping booking of another company', async () => {
+      const exists = await as(BETA_EMPLOYEE, () =>
+        repository.existsConfirmedOverlapping(MAIN_ROOM_ID, slot('14:30', '15:30')),
+      );
+
+      expect(exists).toBe(true);
+    });
+
+    it('ignores a booking that only touches the slot', async () => {
+      const exists = await as(BETA_EMPLOYEE, () =>
+        repository.existsConfirmedOverlapping(MAIN_ROOM_ID, slot('15:00', '16:00')),
+      );
+
+      expect(exists).toBe(false);
+    });
+
+    it('ignores bookings of other rooms', async () => {
+      const exists = await as(ACME_EMPLOYEE, () =>
+        repository.existsConfirmedOverlapping(SMALL_ROOM_ID, slot('14:00', '15:00')),
+      );
+
+      expect(exists).toBe(false);
+    });
+
+    it('ignores the booking being edited', async () => {
+      const exists = await as(ACME_EMPLOYEE, () =>
+        repository.existsConfirmedOverlapping(MAIN_ROOM_ID, slot('14:00', '15:30'), BOOKING_1),
+      );
+
+      expect(exists).toBe(false);
+    });
+
+    it('ignores a cancelled booking', async () => {
+      const booking = await load(BOOKING_1);
+      booking.cancel({ actor: ACME_ORGANIZER, expectedVersion: 1, now: LATER });
+      await as(ACME_EMPLOYEE, () => repository.save(booking));
+
+      const exists = await as(BETA_EMPLOYEE, () =>
+        repository.existsConfirmedOverlapping(MAIN_ROOM_ID, slot('14:00', '15:00')),
+      );
+
+      expect(exists).toBe(false);
+    });
+  });
+});

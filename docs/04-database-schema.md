@@ -1,0 +1,299 @@
+# Database Schema
+
+---
+
+## 1. Overview
+
+The database is PostgreSQL 16. The model has 7 tables, 1 view and 6 functions. It enforces three guarantees inside Postgres itself, which application code alone cannot fully guarantee:
+
+- No overlapping bookings for the same room, even under concurrent requests.
+- No data from one company is visible to another company.
+- No organizer or guest from another company can be attached to a booking.
+
+Business rules still live in the domain layer, which is where friendly errors come from. The database is the safety net: if a bug ever skips a domain check, Postgres rejects the write instead of storing inconsistent or leaked data.
+
+---
+
+## 2. Entity-Relationship Diagram
+
+BOOKINGS is the center of the model. Every table that holds company data carries company_id, which is the key for Row-Level Security. ROOMS is the only table shared across companies. The types below are Postgres types.
+
+```mermaid
+erDiagram
+    COMPANIES |o--o{ USERS : "employs"
+    COMPANIES ||--o{ BOOKINGS : "owns"
+    ROOMS ||--o{ BOOKINGS : "hosts"
+    USERS ||--o{ BOOKINGS : "organizes"
+    BOOKINGS ||--o{ BOOKING_GUESTS : "invites"
+    USERS ||--o{ BOOKING_GUESTS : "attends"
+    USERS ||--o{ REFRESH_TOKENS : "authenticates"
+    USERS ||--o{ IDEMPOTENCY_KEYS : "sends"
+
+    COMPANIES {
+        uuid id PK
+        varchar name "unique among active companies"
+        boolean is_active
+        timestamptz deactivated_at
+    }
+    USERS {
+        uuid id PK
+        uuid company_id FK "null only for BUILDING_ADMIN"
+        varchar name
+        varchar email UK "unique forever, case-insensitive"
+        text password_hash "Argon2id"
+        user_role role
+        boolean is_active
+        timestamptz deactivated_at
+    }
+    ROOMS {
+        uuid id PK
+        varchar name UK "case-insensitive"
+        smallint capacity "1 to 100"
+        boolean is_active
+    }
+    BOOKINGS {
+        uuid id PK
+        uuid company_id FK "tenant, RLS key"
+        uuid room_id FK
+        uuid organizer_id FK "composite FK with company_id"
+        varchar title "3 to 100 chars"
+        timestamptz start_time "multiple of 15 min"
+        timestamptz end_time
+        booking_status status "CONFIRMED or CANCELLED"
+        boolean allow_guests_to_edit
+        integer version "optimistic locking"
+        timestamptz cancelled_at
+    }
+    BOOKING_GUESTS {
+        uuid booking_id PK, FK
+        uuid user_id PK, FK
+        uuid company_id FK "forces same company"
+    }
+    REFRESH_TOKENS {
+        uuid id PK
+        uuid user_id FK
+        uuid family_id "rotation and revocation"
+        char token_hash UK "SHA-256"
+        timestamptz expires_at
+        timestamptz used_at
+        timestamptz revoked_at
+    }
+    IDEMPOTENCY_KEYS {
+        uuid user_id PK, FK
+        uuid key PK
+        uuid company_id FK
+        char request_hash "SHA-256 of the payload"
+        smallint response_status
+        jsonb response_body
+        timestamptz expires_at
+    }
+```
+
+The company side of COMPANIES to USERS is optional because the BUILDING_ADMIN does not belong to any company. Most tables also have created_at and updated_at columns, which are omitted from the diagram.
+
+---
+
+## 3. Tables, Keys and Constraints
+
+| Table            | Purpose                                 | RLS             | Highlights                                                                                                             |
+| :--------------- | :-------------------------------------- | :-------------- | :--------------------------------------------------------------------------------------------------------------------- |
+| companies        | Tenants                                 | Yes             | Name unique only among active companies. Soft delete with deactivated_at.                                              |
+| users            | All users, including the BUILDING_ADMIN | Yes             | Email unique across the entire system, forever. CHECK: BUILDING_ADMIN has a null company_id, every other role has one. |
+| rooms            | Rooms on the floor                      | Yes, write only | Readable by everyone. Writable only by the BUILDING_ADMIN role.                                                        |
+| bookings         | Bookings                                | Yes             | Composite FK to the organizer, EXCLUDE constraint against overlap, CHECKs for the time grid and duration.              |
+| booking_guests   | Guests (many-to-many)                   | Yes             | Composite FKs that force the guest and the booking to belong to the same company.                                      |
+| refresh_tokens   | Sessions                                | No              | Stores only the token hash. family_id allows revoking the whole chain when reuse is detected.                          |
+| idempotency_keys | Stored responses of POST /bookings      | Yes             | PK (user_id, key). Rows expire after 24h.                                                                              |
+
+### 3.1 Composite Tenant Foreign Keys
+
+This is the most important technique in the schema. users has UNIQUE (id, company_id). Because of that, bookings references its organizer with FOREIGN KEY (organizer_id, company_id) REFERENCES users (id, company_id). The FK accepts the row only if the organizer exists and belongs to the same company as the booking. booking_guests does the same for both the guest and the booking.
+
+In practice, the rule "every guest belongs to the organizer's company" gets two layers: the domain validates it and returns INVALID_GUEST, and the database refuses the row if a bug ever lets it through.
+
+### 3.2 Rules Backed by CHECK Constraints
+
+Every business rule lives in the domain. A few of them also get a CHECK constraint as a safety net: the ones that are fixed and do not depend on the clock, the time zone or another table.
+
+- end_time > start_time, and a duration of at least 30 minutes.
+- 15-minute grid: extract(epoch FROM start_time)::bigint % 900 = 0. This works in UTC because the America/Sao_Paulo offset (-03:00) is a whole hour, so 10:15 local time is also a multiple of 15 minutes in UTC.
+- Title from 3 to 100 characters after trimming.
+- status = CANCELLED if and only if cancelled_at is set.
+- is_active = true if and only if deactivated_at is null (companies and users).
+
+These rules stay in the domain only, because a CHECK cannot express them safely: the 08:00 to 23:00 window (depends on the time zone), "not in the past" (depends on the clock), room capacity (crosses tables) and "the organizer is not a guest" (crosses tables).
+
+### 3.3 Other Choices
+
+- **IDs:** UUID v7 generated in the domain before persisting. The entity is born with its identity, and the primary key index does not fragment the way it does with UUID v4.
+- **Time:** always timestamptz, stored in UTC.
+- **Enums:** native Postgres enums for user_role and booking_status. Prisma maps both.
+- **No DELETE:** the application role has no DELETE permission on the core tables, so soft delete is a guarantee and not just a convention. The exceptions are booking_guests (the list is replaced as a whole on PATCH) and idempotency_keys (cleanup of expired keys).
+
+---
+
+## 4. Indexes
+
+Every index exists because of a concrete query in the API contract. An index without a query only makes writes slower.
+
+| Index                                                      | Type                                                      | Query it serves                                                                                      |
+| :--------------------------------------------------------- | :-------------------------------------------------------- | :--------------------------------------------------------------------------------------------------- |
+| bookings_no_overlap_ex (created by the EXCLUDE constraint) | Partial GiST on (room_id, tstzrange) where CONFIRMED      | Conflict check on create and edit, GET /availability and "does the room have a future booking?"      |
+| bookings_company_start_idx                                 | B-tree (company_id, start_time)                           | GET /bookings?from&to: the company's bookings in a period, already sorted                            |
+| bookings_organizer_confirmed_idx                           | Partial B-tree (organizer_id, start_time) where CONFIRMED | participant=me and the cascade cancellation when a user is deactivated                               |
+| booking_guests_user_idx                                    | B-tree (user_id)                                          | participant=me and removing a deactivated guest                                                      |
+| users_email_uq                                             | Unique on lower(email)                                    | Login and 409 EMAIL_ALREADY_IN_USE                                                                   |
+| users_company_active_idx                                   | Partial B-tree (company_id) where active                  | GET /companies/{companyId}/users to pick guests                                                      |
+| companies_active_name_uq                                   | Partial unique on lower(name) where active                | 409 COMPANY_NAME_ALREADY_IN_USE, while still allowing the name of a deactivated company to be reused |
+| rooms_name_uq                                              | Unique on lower(name)                                     | 409 ROOM_NAME_ALREADY_IN_USE                                                                         |
+| refresh_tokens_hash_uq                                     | Unique on token_hash                                      | POST /auth/refresh                                                                                   |
+| refresh_tokens_family_idx                                  | B-tree (family_id)                                        | Revoking the whole family when reuse is detected                                                     |
+| refresh_tokens_user_open_idx                               | Partial B-tree (user_id) where not revoked                | Revoking sessions when a user or company is deactivated                                              |
+| idempotency_keys_expires_idx                               | B-tree (expires_at)                                       | Cleanup job for expired keys                                                                         |
+
+Two requirements for the GiST index to actually be used:
+
+- The query must repeat the index expression: tstzrange(start_time, end_time, '[)') && tstzrange($1, $2, '[)'). Writing start_time < $2 AND end_time > $1 returns the same result but does not use the index.
+- The query must include status = 'CONFIRMED' to match the partial predicate. The room_occupancy view and the room_has_conflict function already do both.
+
+---
+
+## 5. Concurrency
+
+Every possible race has a protection in the database, and every protection maps to an error already defined in the API contract.
+
+| Race                                                      | Database protection                       | Signal                            | API response                           |
+| :-------------------------------------------------------- | :---------------------------------------- | :-------------------------------- | :------------------------------------- |
+| Two bookings for the same room and time, from any company | EXCLUDE USING gist                        | Error 23P01                       | 409 BOOKING_CONFLICT                   |
+| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2 | 0 rows affected                   | 412 VERSION_MISMATCH                   |
+| Edit and cancel at the same time                          | The same version check                    | 0 rows affected                   | 412 VERSION_MISMATCH                   |
+| Two users created with the same email                     | Unique index                              | Error 23505                       | 409 EMAIL_ALREADY_IN_USE               |
+| The same POST /bookings resent by a network retry         | idempotency_keys primary key              | Error 23505 on the second request | Returns the stored response            |
+| Reuse of a stolen refresh token                           | used_at set on first use                  | Token already used                | 401 and revocation of the whole family |
+
+### 5.1 The EXCLUDE Constraint
+
+```text
+CONSTRAINT bookings_no_overlap_ex EXCLUDE USING gist (
+  room_id WITH =,
+  tstzrange(start_time, end_time, '[)') WITH &&
+) WHERE (status = 'CONFIRMED')
+```
+
+In plain English: "there cannot be two CONFIRMED rows with the same room_id whose intervals overlap (&&)". The '[)' bound includes the start and excludes the end, so 10:00 to 11:00 and 11:00 to 12:00 can coexist. The WHERE clause takes CANCELLED bookings out of the rule, so cancelling frees the time slot immediately. The btree_gist extension is required because GiST cannot compare uuid with = on its own.
+
+### 5.2 How a Race Plays Out
+
+1. Session A (company Acme) inserts 14:00 to 15:00 in a room and keeps the transaction open.
+2. Session B (company Beta) tries 14:30 to 15:30 in the same room. Postgres makes B wait, because the outcome depends on whether A commits or rolls back.
+3. A commits. B wakes up and receives error 23P01, which the API maps to 409 BOOKING_CONFLICT.
+
+No SELECT ... FOR UPDATE and no manual locking in the application code.
+
+### 5.3 Transaction Boundaries
+
+The repository saves the booking and its guest list in the same transaction. Cascades (deactivating a user or a company) also run in a single transaction: either everything is cancelled, or nothing changes.
+
+---
+
+## 6. Row-Level Security
+
+RLS is the second wall of multi-tenancy. The first one is the application code, which always filters by companyId. If someone ever forgets that filter in a query, the database returns 0 rows instead of leaking another company's data.
+
+### 6.1 Database Roles
+
+| Role      | Used by                                                 | RLS                                                   |
+| :-------- | :------------------------------------------------------ | :---------------------------------------------------- |
+| app_owner | Migrations. Owns the tables, the view and the functions | Bypassed (tables use ENABLE, not FORCE)               |
+| app_user  | The API at runtime                                      | Subject to every policy. No DELETE on the core tables |
+
+Both roles are NOLOGIN: nobody signs in as them. The migrations switch to app_owner with SET ROLE, and every API transaction switches to app_user (section 6.2). The API never runs as app_owner. That is why ENABLE without FORCE is safe: only the view and the functions, which belong to app_owner, can see every row, and each of them returns only what is allowed to leave.
+
+### 6.2 Per-Transaction Context
+
+At the start of every transaction, the infrastructure layer switches to app_user and records who is calling:
+
+```text
+SELECT set_config('role', 'app_user', true),
+       set_config('app.company_id', '<company uuid, or empty for BUILDING_ADMIN>', true),
+       set_config('app.role', '<BUILDING_ADMIN | COMPANY_ADMIN | EMPLOYEE>', true);
+```
+
+set_config('role', 'app_user', true) is SET LOCAL ROLE in function form. Whatever user the connection signs in with, the transaction runs with the grants of app_user and under every policy. The connection user only has to be a member of app_user. Locally it is the postgres superuser of docker-compose.yml, and RLS still applies.
+
+The third argument, true, is the detail that breaks the most projects. With false, the value sticks to the connection. Since Prisma reuses connections from a pool, the next request, from another company, would inherit the previous tenant. With true, the value disappears on COMMIT or ROLLBACK.
+
+The policies read this context through two functions, app_company_id() and app_role(). Without a context they return NULL, and company_id = NULL is never true: no context means no rows. RLS fails closed.
+
+### 6.3 Policies
+
+| Table            | Read                                                   | Write                                                            |
+| :--------------- | :----------------------------------------------------- | :--------------------------------------------------------------- |
+| companies        | BUILDING_ADMIN sees all; others only their own         | BUILDING_ADMIN only                                              |
+| users            | BUILDING_ADMIN sees all; others only their own company | BUILDING_ADMIN; COMPANY_ADMIN only EMPLOYEE in their own company |
+| rooms            | Everyone                                               | BUILDING_ADMIN only                                              |
+| bookings         | Own company only                                       | Own company only                                                 |
+| booking_guests   | Own company only                                       | Own company only                                                 |
+| idempotency_keys | Own company only                                       | Own company only                                                 |
+
+Note that bookings has no exception for the BUILDING_ADMIN: the rule "the building admin does not touch bookings" also holds in the database.
+
+### 6.4 Cross-Tenant Access Points
+
+Four legitimate needs read data across all companies. Each one has a dedicated access point that returns only the minimum.
+
+| Need                                                              | Access point                                                                               | What it returns                                        |
+| :---------------------------------------------------------------- | :----------------------------------------------------------------------------------------- | :----------------------------------------------------- |
+| Occupancy grid (GET /availability)                                | View room_occupancy                                                                        | room_id, start_time, end_time. No id, title or company |
+| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                     | Only true or false                                     |
+| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_max_future_attendees(room) | A count or a single number                             |
+| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                 | One user, with active flags                            |
+
+The functions are SECURITY DEFINER (they run with the owner's privileges), have a fixed search_path (without it, someone could hijack the function by creating an object with the same name) and have EXECUTE revoked from PUBLIC.
+
+### 6.5 Cascades Triggered by the BUILDING_ADMIN
+
+Deactivating a company or a user cancels bookings, but the bookings policy does not let the BUILDING_ADMIN touch them. The command handler switches the context, inside the same transaction, to the company_id of the affected company before cancelling. The rule of which bookings to cancel stays in the domain; the database only checks that the write stays inside a single tenant.
+
+---
+
+## 7. Prisma Integration
+
+- **Client:** Prisma 7 with the @prisma/adapter-pg driver adapter. npm install runs prisma generate, which writes the typed client to src/generated/prisma. The folder is ignored by Git.
+- **schema.prisma:** maps tables, columns and relations to the names the code uses (Booking, startTime, guests). It only types the client; the database itself comes from the migrations (section 8).
+- **Two connection URLs:** DATABASE_URL for the API and MIGRATION_DATABASE_URL for prisma migrate.
+- **Tenant context:** TenantContext keeps the caller (company and role) in an AsyncLocalStorage for the whole request, so repositories do not receive the tenant as a parameter. With no tenant in the context it throws before any query runs.
+- **One transaction per repository call:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A booking and its guest list are saved in the same transaction (section 5.3), which a Prisma Client extension wrapping each query in its own transaction could not do.
+- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5).
+- **Read side of CQRS:** the view and the functions are read with typed $queryRaw. The read model does not need a Prisma model.
+
+```text
+// shared/infrastructure/database/tenant-database.ts
+async transaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+  const tenant = this.context.current();
+
+  return await this.prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`
+      SELECT set_config('role', 'app_user', true),
+             set_config('app.company_id', ${tenant.companyId ?? ''}, true),
+             set_config('app.role', ${tenant.role}, true)`;
+
+    return work(tx);
+  });
+}
+```
+
+---
+
+## 8. Migrations
+
+schema.prisma cannot express everything in this design: the EXCLUDE constraint, CHECKs, partial and lower() indexes, RLS, the view, the functions and the GRANTs. These go in as hand-written SQL inside the migration files, which npm run db:migrate applies with prisma migrate deploy.
+
+The first migration also prepares the cluster. It creates the app_owner and app_user roles when they do not exist yet, creates the btree_gist extension and grants the schema privileges. Then it runs SET ROLE app_owner, so every table, view and function belongs to app_owner, and it ends with RESET ROLE. That is why MIGRATION_DATABASE_URL needs a user that can create roles and extensions. Locally it is the postgres superuser.
+
+To change the schema:
+
+1. Edit schema.prisma.
+2. Run npx prisma migrate dev --create-only with a --name for the change. Prisma writes the SQL it understands into a new migration file without applying it.
+3. Wrap that SQL between SET ROLE app_owner and RESET ROLE, so the new objects also belong to app_owner, and append the hand-written SQL inside the same block.
+4. Run npm run db:migrate.

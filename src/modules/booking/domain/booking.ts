@@ -1,13 +1,13 @@
 import type { BookingActor } from './booking-actor';
 import type { OrganizerSnapshot, RoomSnapshot, UserSnapshot } from './booking-snapshots';
-import type { BookingTitle } from './booking-title';
+import { BookingTitle } from './booking-title';
 import { BookingAlreadyCancelledError } from './errors/booking-already-cancelled.error';
 import { BookingAlreadyStartedError } from './errors/booking-already-started.error';
 import { BookingCancelForbiddenError } from './errors/booking-cancel-forbidden.error';
 import { BookingEditForbiddenError } from './errors/booking-edit-forbidden.error';
 import { ConcurrentModificationError } from './errors/concurrent-modification.error';
 import { GuestCannotChangeFieldError } from './errors/guest-cannot-change-field.error';
-import type { TimeSlot } from './time-slot';
+import { TimeSlot } from './time-slot';
 import { validateBooking } from './validate-booking';
 
 export type BookingStatus = 'CONFIRMED' | 'CANCELLED';
@@ -23,6 +23,22 @@ export interface CreateBookingInput {
   guestCandidates: readonly UserSnapshot[];
   allowGuestsToEdit: boolean;
   now: Date;
+}
+
+export interface BookingState {
+  id: string;
+  roomId: string;
+  organizerId: string;
+  companyId: string;
+  title: string;
+  startTime: Date;
+  endTime: Date;
+  guestIds: readonly string[];
+  allowGuestsToEdit: boolean;
+  status: BookingStatus;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface CancelBookingInput {
@@ -94,6 +110,41 @@ export class Booking {
       createdAt: input.now,
       updatedAt: input.now,
     });
+  }
+
+  static restore(state: BookingState): Booking {
+    return new Booking({
+      id: state.id,
+      roomId: state.roomId,
+      organizerId: state.organizerId,
+      companyId: state.companyId,
+      title: BookingTitle.create(state.title),
+      slot: TimeSlot.create(state.startTime, state.endTime),
+      guestIds: state.guestIds,
+      allowGuestsToEdit: state.allowGuestsToEdit,
+      status: state.status,
+      version: state.version,
+      createdAt: state.createdAt,
+      updatedAt: state.updatedAt,
+    });
+  }
+
+  toState(): BookingState {
+    return {
+      id: this.props.id,
+      roomId: this.props.roomId,
+      organizerId: this.props.organizerId,
+      companyId: this.props.companyId,
+      title: this.props.title.value,
+      startTime: this.props.slot.startTime,
+      endTime: this.props.slot.endTime,
+      guestIds: this.props.guestIds,
+      allowGuestsToEdit: this.props.allowGuestsToEdit,
+      status: this.props.status,
+      version: this.props.version,
+      createdAt: this.props.createdAt,
+      updatedAt: this.props.updatedAt,
+    };
   }
 
   edit(input: EditBookingInput): void {

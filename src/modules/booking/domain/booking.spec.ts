@@ -718,3 +718,53 @@ describe('Booking.edit', () => {
     });
   });
 });
+
+describe('Booking state', () => {
+  const LATER = new Date('2026-11-30T15:00:00Z');
+
+  it('exposes its whole state as plain data', () => {
+    const booking = bookingWithGuest();
+    booking.cancel({ actor: organizer, expectedVersion: 1, now: LATER });
+
+    expect(booking.toState()).toEqual({
+      id: 'booking-1',
+      roomId: 'room-1',
+      organizerId: 'organizer-1',
+      companyId: 'company-1',
+      title: 'Sprint planning',
+      startTime: new Date('2026-12-01T14:00:00Z'),
+      endTime: new Date('2026-12-01T15:00:00Z'),
+      guestIds: ['guest-1'],
+      allowGuestsToEdit: true,
+      status: 'CANCELLED',
+      version: 2,
+      createdAt: NOW,
+      updatedAt: LATER,
+    });
+  });
+
+  it('restores a saved booking, even one whose time has already passed', () => {
+    const state = {
+      id: 'booking-9',
+      roomId: 'room-3',
+      organizerId: 'organizer-9',
+      companyId: 'company-9',
+      title: 'Old retrospective',
+      // 10:00 to 11:00 in Sao Paulo, long gone
+      startTime: new Date('2025-06-02T13:00:00Z'),
+      endTime: new Date('2025-06-02T14:00:00Z'),
+      guestIds: ['guest-9'],
+      allowGuestsToEdit: false,
+      status: 'CONFIRMED' as const,
+      version: 3,
+      createdAt: new Date('2025-06-01T12:00:00Z'),
+      updatedAt: new Date('2025-06-01T13:00:00Z'),
+    };
+
+    const booking = Booking.restore(state);
+
+    expect(booking.toState()).toEqual(state);
+    expect(booking.title.value).toBe('Old retrospective');
+    expect(booking.slot.startTime).toEqual(state.startTime);
+  });
+});

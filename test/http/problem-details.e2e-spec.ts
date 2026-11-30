@@ -1,0 +1,155 @@
+import { Body, Controller, Get, type INestApplication, Post } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { IsEmail, IsString, MinLength } from 'class-validator';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+
+import { configureApp } from '../../src/configure-app';
+import { BookingConflictError } from '../../src/modules/booking/domain/errors/booking-conflict.error';
+import { BookingTooShortError } from '../../src/modules/booking/domain/errors/booking-too-short.error';
+import { RoomInactiveError } from '../../src/modules/booking/domain/errors/room-inactive.error';
+import { RuleViolationsError } from '../../src/shared/domain/rule-violations-error';
+
+class SignUpBody {
+  @IsEmail()
+  email!: string;
+
+  @IsString()
+  @MinLength(3)
+  name!: string;
+}
+
+// A controller that exists only in this test, to exercise the HTTP conventions.
+@Controller('conventions')
+class ConventionsController {
+  @Post()
+  signUp(@Body() body: SignUpBody): SignUpBody {
+    return body;
+  }
+
+  @Get('conflict')
+  conflict(): never {
+    throw new BookingConflictError();
+  }
+
+  @Get('rules')
+  rules(): never {
+    throw new RuleViolationsError([new BookingTooShortError(), new RoomInactiveError()]);
+  }
+
+  @Get('crash')
+  crash(): never {
+    throw new Error('connection to 10.0.0.5 refused');
+  }
+}
+
+describe('Error responses (RFC 9457) and request validation', () => {
+  let app: INestApplication<App>;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ConventionsController],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    app.useLogger(false);
+    configureApp(app);
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  describe('errors', () => {
+    it('answers a domain error with the fields of the contract', async () => {
+      const response = await request(app.getHttpServer()).get(
+        '/api/v1/conventions/conflict?page=2',
+      );
+
+      expect(response.status).toBe(409);
+      expect(response.headers['content-type']).toMatch(/^application\/problem\+json/);
+      expect(response.body).toEqual({
+        type: 'https://docs.room-booking.dev/errors/booking-conflict',
+        title: 'Booking conflict',
+        status: 409,
+        code: 'BOOKING_CONFLICT',
+        detail: new BookingConflictError().message,
+        instance: '/api/v1/conventions/conflict',
+        traceId: response.headers['x-request-id'],
+      });
+    });
+
+    it('lists every broken rule of a 422', async () => {
+      const response = await request(app.getHttpServer()).get('/api/v1/conventions/rules');
+
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({
+        code: 'RULE_VIOLATIONS',
+        errors: [{ code: 'BOOKING_TOO_SHORT' }, { code: 'ROOM_INACTIVE' }],
+      });
+    });
+
+    it('does not reveal what went wrong in an unexpected error', async () => {
+      const response = await request(app.getHttpServer()).get('/api/v1/conventions/crash');
+
+      expect(response.status).toBe(500);
+      expect(response.body).toMatchObject({ code: 'INTERNAL_ERROR' });
+      expect(response.text).not.toContain('10.0.0.5');
+    });
+
+    it('answers an unknown route in the same format', async () => {
+      const response = await request(app.getHttpServer()).get('/api/v1/nowhere');
+
+      expect(response.status).toBe(404);
+      expect(response.headers['content-type']).toMatch(/^application\/problem\+json/);
+      expect(response.body).toMatchObject({ code: 'NOT_FOUND', instance: '/api/v1/nowhere' });
+    });
+  });
+
+  describe('request validation', () => {
+    it('accepts a valid body', async () => {
+      const body = { email: 'ana@acme.com', name: 'Ana' };
+
+      const response = await request(app.getHttpServer()).post('/api/v1/conventions').send(body);
+
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual(body);
+    });
+
+    it('reports every invalid field at once', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/conventions')
+        .send({ email: 'not-an-email', name: 'Al' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+      expect(response.body).toHaveProperty('errors', [
+        { field: 'email', code: 'IS_EMAIL', message: expect.any(String) as string },
+        { field: 'name', code: 'MIN_LENGTH', message: expect.any(String) as string },
+      ]);
+    });
+
+    it('refuses fields the endpoint does not accept', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/conventions')
+        .send({ email: 'ana@acme.com', name: 'Ana', role: 'BUILDING_ADMIN' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toHaveProperty('errors', [
+        { field: 'role', code: 'UNKNOWN_FIELD', message: expect.any(String) as string },
+      ]);
+    });
+
+    it('answers a body that is not valid JSON with 400', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/conventions')
+        .set('Content-Type', 'application/json')
+        .send('{"email":');
+
+      expect(response.status).toBe(400);
+      expect(response.headers['content-type']).toMatch(/^application\/problem\+json/);
+      expect(response.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+    });
+  });
+});

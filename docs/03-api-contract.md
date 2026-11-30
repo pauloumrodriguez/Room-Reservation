@@ -80,6 +80,7 @@ Each domain error maps to exactly one code and one status. A global ExceptionFil
 | RoomNameAlreadyInUseError    | ROOM_NAME_ALREADY_IN_USE    | 409    |
 | CompanyNameAlreadyInUseError | COMPANY_NAME_ALREADY_IN_USE | 409    |
 | ConcurrentModificationError  | VERSION_MISMATCH            | 412    |
+| RuleViolationsError          | RULE_VIOLATIONS             | 422    |
 | RoomInactiveError            | ROOM_INACTIVE               | 422    |
 | OutsideBusinessHoursError    | OUTSIDE_BUSINESS_HOURS      | 422    |
 | InvalidTimeGranularityError  | INVALID_TIME_GRANULARITY    | 422    |
@@ -95,6 +96,8 @@ Each domain error maps to exactly one code and one status. A global ExceptionFil
 | TooManyAttemptsError         | TOO_MANY_ATTEMPTS           | 429    |
 
 INVALID_GUEST uses the same message for a guest that does not exist, is inactive or belongs to another company. Different messages would let someone discover user ids from other companies.
+
+RuleViolationsError carries every broken rule of a booking at once: each one appears in errors with its own code. Errors that do not come from the domain keep their HTTP status and use its name as the code, such as NOT_FOUND for an unknown route. Any other error becomes 500 INTERNAL_ERROR, and its original message is only logged, never returned.
 
 ---
 

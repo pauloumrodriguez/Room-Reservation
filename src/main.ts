@@ -1,18 +1,24 @@
 import 'reflect-metadata';
 
+import { existsSync } from 'node:fs';
+
 import { NestFactory } from '@nestjs/core';
 
 import { AppModule } from './app.module';
+import { loadAppConfig } from './config/app-config';
 import { configureApp } from './configure-app';
 
-const DEFAULT_PORT = 3000;
-
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  // Locally the values come from .env; in production they are already in the environment.
+  if (existsSync('.env')) {
+    process.loadEnvFile('.env');
+  }
+
+  const config = loadAppConfig(process.env);
+  const app = await NestFactory.create(AppModule.register(config));
   configureApp(app);
 
-  const port = Number(process.env.PORT ?? DEFAULT_PORT);
-  await app.listen(port);
+  await app.listen(config.port);
 }
 
 void bootstrap();

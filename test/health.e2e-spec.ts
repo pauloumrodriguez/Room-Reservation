@@ -11,7 +11,15 @@ describe('GET /health', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      imports: [AppModule],
+      // The database is never reached: /health does not query it, and the guard
+      // refuses /me before any query.
+      imports: [
+        AppModule.register({
+          port: 0,
+          databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
+          jwtSecret: 'a-secret-for-the-e2e-tests-only-32+',
+        }),
+      ],
     }).compile();
 
     app = moduleRef.createNestApplication();
@@ -28,6 +36,14 @@ describe('GET /health', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: 'ok' });
+  });
+
+  it('needs no access token, unlike every other route', async () => {
+    const health = await request(app.getHttpServer()).get('/health');
+    const me = await request(app.getHttpServer()).get('/api/v1/me');
+
+    expect(health.status).toBe(200);
+    expect(me.status).toBe(401);
   });
 
   it('is not under the /api/v1 prefix', async () => {

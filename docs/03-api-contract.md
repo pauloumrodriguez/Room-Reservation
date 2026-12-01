@@ -65,6 +65,7 @@ Each domain error maps to exactly one code and one status. A global ExceptionFil
 | ValidationError              | VALIDATION_ERROR            | 400    |
 | InvalidCredentialsError      | INVALID_CREDENTIALS         | 401    |
 | InvalidRefreshTokenError     | INVALID_REFRESH_TOKEN       | 401    |
+| UnauthenticatedError         | UNAUTHENTICATED             | 401    |
 | ForbiddenActionError         | FORBIDDEN_ROLE              | 403    |
 | BookingEditForbiddenError    | BOOKING_EDIT_FORBIDDEN      | 403    |
 | GuestCannotChangeFieldError  | GUEST_CANNOT_CHANGE_FIELD   | 403    |

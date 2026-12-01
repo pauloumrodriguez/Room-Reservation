@@ -1,8 +1,9 @@
 import type { PrismaClient } from '../../../src/generated/prisma/client';
+import { CompanyOutOfReachError } from '../../../src/shared/infrastructure/database/company-out-of-reach.error';
 import { MissingTenantContextError } from '../../../src/shared/infrastructure/database/missing-tenant-context.error';
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
-import { ACME_EMPLOYEE, ACME_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
+import { ACME_ADMIN, ACME_EMPLOYEE, ACME_ID, BETA_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
 import { clearDatabase, connect } from '../test-database';
 
 interface SessionInfo {
@@ -102,5 +103,66 @@ describe('TenantDatabase', () => {
     );
 
     expect(companies).toEqual([{ name: 'Acme' }, { name: 'Beta' }]);
+  });
+
+  describe('runInCompany', () => {
+    const renameAcme = (name: string) =>
+      database.transaction((tx) => tx.company.update({ where: { id: ACME_ID }, data: { name } }));
+
+    const acmeName = async () =>
+      (await prisma.company.findUniqueOrThrow({ where: { id: ACME_ID } })).name;
+
+    it('lets the BUILDING_ADMIN act inside the given company', async () => {
+      const session = await context.run(BUILDING_ADMIN, () =>
+        database.runInCompany(BETA_ID, () => database.transaction((tx) => readSession(tx))),
+      );
+
+      expect(session).toEqual([
+        { currentUser: 'app_user', companyId: BETA_ID, role: 'BUILDING_ADMIN' },
+      ]);
+    });
+
+    it('lets a company admin act inside their own company', async () => {
+      const session = await context.run(ACME_ADMIN, () =>
+        database.runInCompany(ACME_ID, () => database.transaction((tx) => readSession(tx))),
+      );
+
+      expect(session).toEqual([
+        { currentUser: 'app_user', companyId: ACME_ID, role: 'COMPANY_ADMIN' },
+      ]);
+    });
+
+    it('refuses to move anyone else into another company, before touching the database', async () => {
+      const work = jest.fn(() => Promise.resolve());
+
+      await expect(
+        context.run(ACME_ADMIN, () => database.runInCompany(BETA_ID, work)),
+      ).rejects.toBeInstanceOf(CompanyOutOfReachError);
+      expect(work).not.toHaveBeenCalled();
+    });
+
+    it('keeps every write of the work when it succeeds', async () => {
+      await context.run(BUILDING_ADMIN, () =>
+        database.runInCompany(ACME_ID, async () => {
+          await renameAcme('Acme One');
+          await renameAcme('Acme Two');
+        }),
+      );
+
+      await expect(acmeName()).resolves.toBe('Acme Two');
+    });
+
+    it('undoes every write of the work when it fails halfway', async () => {
+      await expect(
+        context.run(BUILDING_ADMIN, () =>
+          database.runInCompany(ACME_ID, async () => {
+            await renameAcme('Acme One');
+            throw new Error('Something broke after the first write.');
+          }),
+        ),
+      ).rejects.toThrow('Something broke');
+
+      await expect(acmeName()).resolves.toBe('Acme');
+    });
   });
 });

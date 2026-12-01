@@ -5,7 +5,7 @@ import type { NewRefreshToken } from '../../../src/modules/iam/application/ports
 import { PrismaRefreshTokenStore } from '../../../src/modules/iam/infrastructure/prisma-refresh-token.store';
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
-import { ACME_GUEST_ID, ACME_ORGANIZER_ID, seedBuilding } from '../seed';
+import { ACME_GUEST_ID, ACME_ORGANIZER_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
 import { clearDatabase, connect } from '../test-database';
 
 const FAMILY_ID = '40000000-0000-4000-8000-000000000001';
@@ -28,11 +28,13 @@ function newToken(number: number, changes: Partial<NewRefreshToken> = {}): NewRe
 
 describe('PrismaRefreshTokenStore', () => {
   let prisma: PrismaClient;
+  let context: TenantContext;
   let store: PrismaRefreshTokenStore;
 
   beforeAll(() => {
     prisma = connect();
-    store = new PrismaRefreshTokenStore(new TenantDatabase(prisma, new TenantContext()));
+    context = new TenantContext();
+    store = new PrismaRefreshTokenStore(new TenantDatabase(prisma, context));
   });
 
   beforeEach(async () => {
@@ -155,7 +157,7 @@ describe('PrismaRefreshTokenStore', () => {
       await store.save(newToken(2, { familyId: OTHER_FAMILY_ID }));
       await store.save(newToken(3, { familyId: THIRD_FAMILY_ID, userId: ACME_GUEST_ID }));
 
-      await store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW);
+      await context.run(BUILDING_ADMIN, () => store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW));
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({ revokedAt: NOW });
       await expect(store.findByToken(newToken(2).token)).resolves.toMatchObject({ revokedAt: NOW });
@@ -168,7 +170,7 @@ describe('PrismaRefreshTokenStore', () => {
       await store.save(newToken(1));
       await store.revokeFamily(FAMILY_ID, EARLIER);
 
-      await store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW);
+      await context.run(BUILDING_ADMIN, () => store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW));
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({
         revokedAt: EARLIER,

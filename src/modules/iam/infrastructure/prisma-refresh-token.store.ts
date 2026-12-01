@@ -66,8 +66,10 @@ export class PrismaRefreshTokenStore implements RefreshTokenStore {
     );
   }
 
+  // Runs as the caller, unlike the methods above: deactivating someone happens inside
+  // a unit of work, and the revocation must commit or roll back with it.
   async revokeAllOfUsers(userIds: readonly string[], now: Date): Promise<void> {
-    await this.database.anonymousTransaction((tx) =>
+    await this.database.transaction((tx) =>
       tx.refreshToken.updateMany({
         where: { userId: { in: [...userIds] }, revokedAt: null },
         data: { revokedAt: now },

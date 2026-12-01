@@ -11,4 +11,9 @@ export interface BookingRepository {
     slot: TimeSlot,
     excludedBookingId?: string,
   ): Promise<boolean>;
+
+  // Confirmed bookings that start after now: the ones a cascade may still change.
+  findUpcomingOfCompany(companyId: string, now: Date): Promise<Booking[]>;
+
+  findUpcomingInvolving(userId: string, now: Date): Promise<Booking[]>;
 }

@@ -9,6 +9,7 @@ import { RoomInactiveError } from '../../../modules/booking/domain/errors/room-i
 import { InvalidCredentialsError } from '../../../modules/iam/domain/errors/invalid-credentials.error';
 import { InvalidRefreshTokenError } from '../../../modules/iam/domain/errors/invalid-refresh-token.error';
 import { TooManyAttemptsError } from '../../../modules/iam/domain/errors/too-many-attempts.error';
+import { UnauthenticatedError } from '../../../modules/iam/domain/errors/unauthenticated.error';
 import { DomainError } from '../../domain/domain-error';
 import { RuleViolationsError } from '../../domain/rule-violations-error';
 import { problemFrom, toProblemDetails } from './problem-details';
@@ -34,6 +35,7 @@ describe('problemFrom', () => {
     [new RoomInactiveError(), 422],
     [new InvalidCredentialsError(), 401],
     [new InvalidRefreshTokenError(), 401],
+    [new UnauthenticatedError(), 401],
   ])('maps %s to %i', (error, status) => {
     expect(problemFrom(error).status).toBe(status);
   });

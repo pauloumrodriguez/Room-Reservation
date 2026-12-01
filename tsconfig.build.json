@@ -4,5 +4,5 @@
     "rootDir": "src"
   },
   "include": ["src"],
-  "exclude": ["**/*.spec.ts", "test"]
+  "exclude": ["**/*.spec.ts", "**/testing/**", "test"]
 }

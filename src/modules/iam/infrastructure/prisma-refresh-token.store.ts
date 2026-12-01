@@ -65,6 +65,15 @@ export class PrismaRefreshTokenStore implements RefreshTokenStore {
       }),
     );
   }
+
+  async revokeAllOfUsers(userIds: readonly string[], now: Date): Promise<void> {
+    await this.database.anonymousTransaction((tx) =>
+      tx.refreshToken.updateMany({
+        where: { userId: { in: [...userIds] }, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+    );
+  }
 }
 
 function toRow(token: NewRefreshToken) {

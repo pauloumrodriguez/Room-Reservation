@@ -40,12 +40,22 @@ export class InMemoryRefreshTokenStore implements RefreshTokenStore {
   }
 
   revokeFamily(familyId: string, now: Date): Promise<void> {
+    this.revokeWhere((record) => record.familyId === familyId, now);
+
+    return Promise.resolve();
+  }
+
+  revokeAllOfUsers(userIds: readonly string[], now: Date): Promise<void> {
+    this.revokeWhere((record) => userIds.includes(record.userId), now);
+
+    return Promise.resolve();
+  }
+
+  private revokeWhere(matches: (record: RefreshTokenRecord) => boolean, now: Date): void {
     for (const record of this.records.values()) {
-      if (record.familyId === familyId && record.revokedAt === null) {
+      if (matches(record) && record.revokedAt === null) {
         record.revokedAt = now;
       }
     }
-
-    return Promise.resolve();
   }
 }

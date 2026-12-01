@@ -10,6 +10,7 @@ import { clearDatabase, connect } from '../test-database';
 
 const FAMILY_ID = '40000000-0000-4000-8000-000000000001';
 const OTHER_FAMILY_ID = '40000000-0000-4000-8000-000000000002';
+const THIRD_FAMILY_ID = '40000000-0000-4000-8000-000000000003';
 const EXPIRES_AT = new Date('2026-12-08T12:00:00Z');
 const NOW = new Date('2026-12-02T09:00:00Z');
 const EARLIER = new Date('2026-12-01T15:00:00Z');
@@ -141,6 +142,33 @@ describe('PrismaRefreshTokenStore', () => {
       await store.revokeFamily(FAMILY_ID, EARLIER);
 
       await store.revokeFamily(FAMILY_ID, NOW);
+
+      await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({
+        revokedAt: EARLIER,
+      });
+    });
+  });
+
+  describe('revokeAllOfUsers', () => {
+    it('revokes every open token of the users, in any family', async () => {
+      await store.save(newToken(1));
+      await store.save(newToken(2, { familyId: OTHER_FAMILY_ID }));
+      await store.save(newToken(3, { familyId: THIRD_FAMILY_ID, userId: ACME_GUEST_ID }));
+
+      await store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW);
+
+      await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({ revokedAt: NOW });
+      await expect(store.findByToken(newToken(2).token)).resolves.toMatchObject({ revokedAt: NOW });
+      await expect(store.findByToken(newToken(3).token)).resolves.toMatchObject({
+        revokedAt: null,
+      });
+    });
+
+    it('keeps the time of an earlier revocation', async () => {
+      await store.save(newToken(1));
+      await store.revokeFamily(FAMILY_ID, EARLIER);
+
+      await store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW);
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({
         revokedAt: EARLIER,

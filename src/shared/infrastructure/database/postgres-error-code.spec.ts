@@ -1,5 +1,5 @@
 import { Prisma } from '../../../generated/prisma/client';
-import { postgresErrorCode } from './postgres-error-code';
+import { postgresErrorCode, violatedUniqueIndex } from './postgres-error-code';
 
 function prismaError(meta?: Record<string, unknown>): Prisma.PrismaClientKnownRequestError {
   return new Prisma.PrismaClientKnownRequestError('Database error.', {
@@ -24,5 +24,29 @@ describe('postgresErrorCode', () => {
 
   it('returns undefined for any other error', () => {
     expect(postgresErrorCode(new Error('23P01'))).toBeUndefined();
+  });
+});
+
+describe('violatedUniqueIndex', () => {
+  it('names the unique index that a duplicate value ran into', () => {
+    const error = prismaError({
+      driverAdapterError: {
+        cause: { originalCode: '23505', constraint: { index: 'users_email_uq' } },
+      },
+    });
+
+    expect(violatedUniqueIndex(error)).toBe('users_email_uq');
+  });
+
+  it('returns undefined for any other database error', () => {
+    const error = prismaError({
+      driverAdapterError: { cause: { originalCode: '23P01', constraint: { index: 'x' } } },
+    });
+
+    expect(violatedUniqueIndex(error)).toBeUndefined();
+  });
+
+  it('returns undefined for an error that is not from Prisma', () => {
+    expect(violatedUniqueIndex(new Error('users_email_uq'))).toBeUndefined();
   });
 });

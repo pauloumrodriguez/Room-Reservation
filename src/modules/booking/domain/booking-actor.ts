@@ -1,4 +1,4 @@
-export type UserRole = 'BUILDING_ADMIN' | 'COMPANY_ADMIN' | 'EMPLOYEE';
+import type { UserRole } from '../../../shared/domain/user-role';
 
 export interface BookingActor {
   id: string;

@@ -16,12 +16,27 @@ export class TenantDatabase {
   async transaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
     const tenant = this.context.current();
 
+    return await this.run(tenant.companyId ?? '', tenant.role, work);
+  }
+
+  // For login and refresh, which run before anyone is identified. RLS then shows no
+  // company and no user: the only ways in are the SECURITY DEFINER functions made for
+  // authentication and the refresh_tokens table.
+  async anonymousTransaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+    return await this.run('', '', work);
+  }
+
+  private async run<T>(
+    companyId: string,
+    role: string,
+    work: (tx: TenantTransaction) => Promise<T>,
+  ): Promise<T> {
     return await this.prisma.$transaction(async (tx) => {
       // set_config('role', ...) is SET LOCAL ROLE in function form: one round trip for all three.
       await tx.$executeRaw`
         SELECT set_config('role', 'app_user', true),
-               set_config('app.company_id', ${tenant.companyId ?? ''}, true),
-               set_config('app.role', ${tenant.role}, true)`;
+               set_config('app.company_id', ${companyId}, true),
+               set_config('app.role', ${role}, true)`;
 
       return work(tx);
     });

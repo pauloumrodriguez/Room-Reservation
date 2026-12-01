@@ -77,6 +77,23 @@ describe('TenantDatabase', () => {
     expect(companies).toEqual([{ name: 'Acme' }]);
   });
 
+  it('runs anonymous work as app_user with no tenant, even inside a tenant context', async () => {
+    const session = await context.run(ACME_EMPLOYEE, () =>
+      database.anonymousTransaction((tx) => readSession(tx)),
+    );
+
+    expect(session).toEqual([{ currentUser: 'app_user', companyId: null, role: null }]);
+  });
+
+  it('lets anonymous work see no company and no user', async () => {
+    const rows = await database.anonymousTransaction(async (tx) => ({
+      companies: await tx.company.count(),
+      users: await tx.user.count(),
+    }));
+
+    expect(rows).toEqual({ companies: 0, users: 0 });
+  });
+
   it('lets the BUILDING_ADMIN see every company', async () => {
     const companies = await context.run(BUILDING_ADMIN, () =>
       database.transaction((tx) =>

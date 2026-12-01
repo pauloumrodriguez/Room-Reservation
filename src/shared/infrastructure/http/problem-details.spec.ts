@@ -1,0 +1,144 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+
+import { BookingConflictError } from '../../../modules/booking/domain/errors/booking-conflict.error';
+import { BookingEditForbiddenError } from '../../../modules/booking/domain/errors/booking-edit-forbidden.error';
+import { BookingNotFoundError } from '../../../modules/booking/domain/errors/booking-not-found.error';
+import { BookingTooShortError } from '../../../modules/booking/domain/errors/booking-too-short.error';
+import { ConcurrentModificationError } from '../../../modules/booking/domain/errors/concurrent-modification.error';
+import { RoomInactiveError } from '../../../modules/booking/domain/errors/room-inactive.error';
+import { InvalidCredentialsError } from '../../../modules/iam/domain/errors/invalid-credentials.error';
+import { InvalidRefreshTokenError } from '../../../modules/iam/domain/errors/invalid-refresh-token.error';
+import { TooManyAttemptsError } from '../../../modules/iam/domain/errors/too-many-attempts.error';
+import { UnauthenticatedError } from '../../../modules/iam/domain/errors/unauthenticated.error';
+import { DomainError } from '../../domain/domain-error';
+import { RuleViolationsError } from '../../domain/rule-violations-error';
+import { problemFrom, toProblemDetails } from './problem-details';
+import { RequestValidationError } from './request-validation.error';
+
+class BrandNewError extends DomainError {
+  readonly code = 'BRAND_NEW';
+}
+
+describe('problemFrom', () => {
+  it('gives a domain error the status of its code and keeps its message', () => {
+    expect(problemFrom(new BookingConflictError())).toEqual({
+      status: 409,
+      code: 'BOOKING_CONFLICT',
+      detail: new BookingConflictError().message,
+    });
+  });
+
+  it.each([
+    [new BookingEditForbiddenError(), 403],
+    [new BookingNotFoundError(), 404],
+    [new ConcurrentModificationError(), 412],
+    [new RoomInactiveError(), 422],
+    [new InvalidCredentialsError(), 401],
+    [new InvalidRefreshTokenError(), 401],
+    [new UnauthenticatedError(), 401],
+  ])('maps %s to %i', (error, status) => {
+    expect(problemFrom(error).status).toBe(status);
+  });
+
+  it('tells the client when to try again after too many attempts', () => {
+    expect(problemFrom(new TooManyAttemptsError(120))).toEqual({
+      status: 429,
+      code: 'TOO_MANY_ATTEMPTS',
+      detail: new TooManyAttemptsError(120).message,
+      headers: { 'Retry-After': '120' },
+    });
+  });
+
+  it('lists every broken business rule', () => {
+    const problem = problemFrom(
+      new RuleViolationsError([new BookingTooShortError(), new RoomInactiveError()]),
+    );
+
+    expect(problem).toMatchObject({ status: 422, code: 'RULE_VIOLATIONS' });
+    expect(problem.errors).toEqual([
+      { code: 'BOOKING_TOO_SHORT', message: new BookingTooShortError().message },
+      { code: 'ROOM_INACTIVE', message: new RoomInactiveError().message },
+    ]);
+  });
+
+  it('reports invalid request fields as a validation error', () => {
+    const fieldErrors = [{ field: 'email', code: 'IS_EMAIL', message: 'email must be an email' }];
+
+    expect(problemFrom(new RequestValidationError(fieldErrors))).toEqual({
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      detail: 'The request is not valid.',
+      errors: fieldErrors,
+    });
+  });
+
+  it('treats a bad request from the framework, such as broken JSON, as a validation error', () => {
+    expect(problemFrom(new BadRequestException('Unexpected end of JSON input'))).toEqual({
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      detail: 'Unexpected end of JSON input',
+    });
+  });
+
+  it('keeps the status of any other framework error and names its code after it', () => {
+    expect(problemFrom(new NotFoundException('Cannot GET /api/v1/nothing'))).toEqual({
+      status: 404,
+      code: 'NOT_FOUND',
+      detail: 'Cannot GET /api/v1/nothing',
+    });
+  });
+
+  it('hides what went wrong in an unexpected error', () => {
+    expect(problemFrom(new Error('connection to 10.0.0.5 refused'))).toEqual({
+      status: 500,
+      code: 'INTERNAL_ERROR',
+      detail: 'An unexpected error occurred.',
+    });
+  });
+
+  it('treats a domain error with no known status as unexpected', () => {
+    expect(problemFrom(new BrandNewError('new rule')).status).toBe(500);
+  });
+});
+
+describe('toProblemDetails', () => {
+  it('builds the RFC 9457 body of the API contract', () => {
+    const body = toProblemDetails(
+      { status: 409, code: 'BOOKING_CONFLICT', detail: 'Taken.' },
+      '/api/v1/bookings',
+      'trace-1',
+    );
+
+    expect(body).toEqual({
+      type: 'https://docs.room-booking.dev/errors/booking-conflict',
+      title: 'Booking conflict',
+      status: 409,
+      code: 'BOOKING_CONFLICT',
+      detail: 'Taken.',
+      instance: '/api/v1/bookings',
+      traceId: 'trace-1',
+    });
+  });
+
+  it('adds the list of errors when there is one', () => {
+    const errors = [{ code: 'ROOM_INACTIVE', message: 'Closed.' }];
+
+    const body = toProblemDetails(
+      { status: 422, code: 'RULE_VIOLATIONS', detail: '1 violation', errors },
+      '/api/v1/bookings',
+      'trace-1',
+    );
+
+    expect(body.errors).toEqual(errors);
+  });
+
+  it('keeps the response headers out of the body', () => {
+    const body = toProblemDetails(
+      { status: 429, code: 'TOO_MANY_ATTEMPTS', detail: 'Wait.', headers: { 'Retry-After': '60' } },
+      '/api/v1/auth/login',
+      'trace-1',
+    );
+
+    expect(body).not.toHaveProperty('headers');
+  });
+});

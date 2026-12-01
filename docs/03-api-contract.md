@@ -64,6 +64,7 @@ Each domain error maps to exactly one code and one status. A global ExceptionFil
 | :--------------------------- | :-------------------------- | :----- |
 | ValidationError              | VALIDATION_ERROR            | 400    |
 | InvalidCredentialsError      | INVALID_CREDENTIALS         | 401    |
+| InvalidRefreshTokenError     | INVALID_REFRESH_TOKEN       | 401    |
 | ForbiddenActionError         | FORBIDDEN_ROLE              | 403    |
 | BookingEditForbiddenError    | BOOKING_EDIT_FORBIDDEN      | 403    |
 | GuestCannotChangeFieldError  | GUEST_CANNOT_CHANGE_FIELD   | 403    |
@@ -137,6 +138,7 @@ Eleven endpoints. "Delete" is always a soft delete (isActive = false).
 - 401 INVALID_CREDENTIALS for a nonexistent email, wrong password, inactive user or inactive company. Same message and same response time.
 - 429 TOO_MANY_ATTEMPTS with Retry-After. Limit: 5 failures in 15 min per email and 20 per IP.
 - The access token (JWT, 15 min) carries sub (userId), role and companyId (null for BUILDING_ADMIN).
+- The refresh token lasts 7 days. The database keeps only its SHA-256 hash.
 
 ### 3.2 POST /auth/refresh and POST /auth/logout
 
@@ -147,7 +149,8 @@ Eleven endpoints. "Delete" is always a soft delete (isActive = false).
 
 - refresh returns a new pair, in the same format as login, and invalidates the refresh token that was used (rotation).
 - If an already used refresh token shows up again, the API revokes the entire token family of that session and responds 401.
-- logout revokes the refresh token and responds 204. The access token remains valid until it expires (15 min at most).
+- refresh responds 401 INVALID_REFRESH_TOKEN for a token that is unknown, expired, revoked or already used, and when its user or company was deactivated. The new refresh token lasts 7 more days.
+- logout revokes the refresh tokens of that session and responds 204. The access token remains valid until it expires (15 min at most).
 
 ### 3.3 GET /me
 

@@ -25,6 +25,7 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:migrate": "prisma migrate deploy",
+    "db:seed": "npm run build && node dist/seed.js",
     "postinstall": "prisma generate"
   },
   "devDependencies": {

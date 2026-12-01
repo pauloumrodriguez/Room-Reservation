@@ -29,6 +29,11 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     );
 
     response.statusCode = problem.status;
+
+    for (const [name, value] of Object.entries(problem.headers ?? {})) {
+      response.setHeader(name, value);
+    }
+
     response.setHeader('Content-Type', 'application/problem+json; charset=utf-8');
     response.end(JSON.stringify(body));
   }

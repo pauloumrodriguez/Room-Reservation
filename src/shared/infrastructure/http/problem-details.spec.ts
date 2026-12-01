@@ -6,6 +6,9 @@ import { BookingNotFoundError } from '../../../modules/booking/domain/errors/boo
 import { BookingTooShortError } from '../../../modules/booking/domain/errors/booking-too-short.error';
 import { ConcurrentModificationError } from '../../../modules/booking/domain/errors/concurrent-modification.error';
 import { RoomInactiveError } from '../../../modules/booking/domain/errors/room-inactive.error';
+import { InvalidCredentialsError } from '../../../modules/iam/domain/errors/invalid-credentials.error';
+import { InvalidRefreshTokenError } from '../../../modules/iam/domain/errors/invalid-refresh-token.error';
+import { TooManyAttemptsError } from '../../../modules/iam/domain/errors/too-many-attempts.error';
 import { DomainError } from '../../domain/domain-error';
 import { RuleViolationsError } from '../../domain/rule-violations-error';
 import { problemFrom, toProblemDetails } from './problem-details';
@@ -29,8 +32,19 @@ describe('problemFrom', () => {
     [new BookingNotFoundError(), 404],
     [new ConcurrentModificationError(), 412],
     [new RoomInactiveError(), 422],
+    [new InvalidCredentialsError(), 401],
+    [new InvalidRefreshTokenError(), 401],
   ])('maps %s to %i', (error, status) => {
     expect(problemFrom(error).status).toBe(status);
+  });
+
+  it('tells the client when to try again after too many attempts', () => {
+    expect(problemFrom(new TooManyAttemptsError(120))).toEqual({
+      status: 429,
+      code: 'TOO_MANY_ATTEMPTS',
+      detail: new TooManyAttemptsError(120).message,
+      headers: { 'Retry-After': '120' },
+    });
   });
 
   it('lists every broken business rule', () => {
@@ -114,5 +128,15 @@ describe('toProblemDetails', () => {
     );
 
     expect(body.errors).toEqual(errors);
+  });
+
+  it('keeps the response headers out of the body', () => {
+    const body = toProblemDetails(
+      { status: 429, code: 'TOO_MANY_ATTEMPTS', detail: 'Wait.', headers: { 'Retry-After': '60' } },
+      '/api/v1/auth/login',
+      'trace-1',
+    );
+
+    expect(body).not.toHaveProperty('headers');
   });
 });

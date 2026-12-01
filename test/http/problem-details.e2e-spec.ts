@@ -8,6 +8,7 @@ import { configureApp } from '../../src/configure-app';
 import { BookingConflictError } from '../../src/modules/booking/domain/errors/booking-conflict.error';
 import { BookingTooShortError } from '../../src/modules/booking/domain/errors/booking-too-short.error';
 import { RoomInactiveError } from '../../src/modules/booking/domain/errors/room-inactive.error';
+import { TooManyAttemptsError } from '../../src/modules/iam/domain/errors/too-many-attempts.error';
 import { RuleViolationsError } from '../../src/shared/domain/rule-violations-error';
 
 class SignUpBody {
@@ -35,6 +36,11 @@ class ConventionsController {
   @Get('rules')
   rules(): never {
     throw new RuleViolationsError([new BookingTooShortError(), new RoomInactiveError()]);
+  }
+
+  @Get('throttled')
+  throttled(): never {
+    throw new TooManyAttemptsError(90);
   }
 
   @Get('crash')
@@ -88,6 +94,15 @@ describe('Error responses (RFC 9457) and request validation', () => {
         code: 'RULE_VIOLATIONS',
         errors: [{ code: 'BOOKING_TOO_SHORT' }, { code: 'ROOM_INACTIVE' }],
       });
+    });
+
+    it('says in Retry-After how many seconds to wait', async () => {
+      const response = await request(app.getHttpServer()).get('/api/v1/conventions/throttled');
+
+      expect(response.status).toBe(429);
+      expect(response.headers['retry-after']).toBe('90');
+      expect(response.body).toMatchObject({ code: 'TOO_MANY_ATTEMPTS' });
+      expect(response.body).not.toHaveProperty('headers');
     });
 
     it('does not reveal what went wrong in an unexpected error', async () => {

@@ -1,6 +1,9 @@
 // HTTP status of each domain error code, as listed in docs/03 section 2.2.
 // The domain never knows about HTTP: this table is the only place that does.
 export const STATUS_BY_ERROR_CODE: Readonly<Record<string, number>> = {
+  INVALID_CREDENTIALS: 401,
+  INVALID_REFRESH_TOKEN: 401,
+
   BOOKING_EDIT_FORBIDDEN: 403,
   GUEST_CANNOT_CHANGE_FIELD: 403,
   BOOKING_CANCEL_FORBIDDEN: 403,
@@ -24,4 +27,6 @@ export const STATUS_BY_ERROR_CODE: Readonly<Record<string, number>> = {
   ORGANIZER_CANNOT_BE_GUEST: 422,
   ROOM_CAPACITY_EXCEEDED: 422,
   INVALID_BOOKING_TITLE: 422,
+
+  TOO_MANY_ATTEMPTS: 429,
 };

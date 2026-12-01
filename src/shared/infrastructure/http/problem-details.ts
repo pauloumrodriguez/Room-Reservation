@@ -14,11 +14,17 @@ export interface Problem {
   code: string;
   detail: string;
   errors?: readonly FieldError[];
+  // Response headers, such as Retry-After. They never go in the body.
+  headers?: Readonly<Record<string, string>>;
 }
 
-export interface ProblemDetails extends Problem {
+export interface ProblemDetails {
   type: string;
   title: string;
+  status: number;
+  code: string;
+  detail: string;
+  errors?: readonly FieldError[];
   instance: string;
   traceId: string;
 }
@@ -54,6 +60,10 @@ export function problemFrom(error: unknown): Problem {
       problem.errors = error.violations.map(({ code, message }) => ({ code, message }));
     }
 
+    if (canRetryLater(error)) {
+      problem.headers = { 'Retry-After': String(error.retryAfterSeconds) };
+    }
+
     return problem;
   }
 
@@ -77,10 +87,19 @@ export function toProblemDetails(
   return {
     type: ERROR_TYPE_BASE + problem.code.toLowerCase().replaceAll('_', '-'),
     title: titleOf(problem.code),
-    ...problem,
+    status: problem.status,
+    code: problem.code,
+    detail: problem.detail,
+    ...(problem.errors === undefined ? {} : { errors: problem.errors }),
     instance,
     traceId,
   };
+}
+
+// An error that knows when the client may try again, such as TOO_MANY_ATTEMPTS.
+// Checked by shape, so this file does not depend on the module that throws it.
+function canRetryLater(error: DomainError): error is DomainError & { retryAfterSeconds: number } {
+  return 'retryAfterSeconds' in error && typeof error.retryAfterSeconds === 'number';
 }
 
 // 404 becomes NOT_FOUND, 405 becomes METHOD_NOT_ALLOWED, and so on.

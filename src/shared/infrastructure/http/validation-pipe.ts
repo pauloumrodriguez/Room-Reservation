@@ -8,10 +8,14 @@ const CODE_BY_CONSTRAINT: Readonly<Record<string, string>> = {
 
 // Validates bodies and queries against their DTO classes. Fields the DTO does not
 // declare are refused, so a client can never send companyId or role on its own.
+// Each field reports only its first broken rule: a missing name is IS_STRING, not
+// also MIN_LENGTH and MAX_LENGTH. class-validator checks the decorators from the one
+// closest to the property upwards, so DTOs put the type check right above the field.
 export function createValidationPipe(): ValidationPipe {
   return new ValidationPipe({
     whitelist: true,
     forbidNonWhitelisted: true,
+    stopAtFirstError: true,
     transform: true,
     exceptionFactory: (errors) => new RequestValidationError(fieldErrorsOf(errors)),
   });

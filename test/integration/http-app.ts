@@ -1,0 +1,35 @@
+import type { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test } from '@nestjs/testing';
+import type { App } from 'supertest/types';
+
+import { AppModule } from '../../src/app.module';
+import { configureApp } from '../../src/configure-app';
+import type { Actor } from '../../src/shared/domain/actor';
+import { testDatabaseUrl } from './test-database-url';
+
+const JWT_SECRET = 'a-secret-for-the-integration-tests-only';
+
+// The whole API, as main.ts builds it, against the test database.
+export async function startApp(): Promise<INestApplication<App>> {
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      AppModule.register({ port: 0, databaseUrl: testDatabaseUrl(), jwtSecret: JWT_SECRET }),
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication<INestApplication<App>>();
+  app.useLogger(false);
+  configureApp(app);
+  await app.init();
+
+  return app;
+}
+
+// The access token a login would give, without paying for Argon2 for every caller.
+export async function accessTokenFor(actor: Actor): Promise<string> {
+  return await new JwtService({ secret: JWT_SECRET }).signAsync(
+    { sub: actor.id, role: actor.role, companyId: actor.companyId },
+    { expiresIn: 900 },
+  );
+}

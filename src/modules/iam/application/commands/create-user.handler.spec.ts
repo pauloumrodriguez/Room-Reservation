@@ -1,0 +1,131 @@
+import type { Actor } from '../../../../shared/domain/actor';
+import { CompanyNotFoundError } from '../../domain/errors/company-not-found.error';
+import { EmailAlreadyInUseError } from '../../domain/errors/email-already-in-use.error';
+import { ForbiddenActionError } from '../../domain/errors/forbidden-action.error';
+import { InMemoryCompanyRepository } from '../../infrastructure/in-memory-company.repository';
+import { InMemoryUserRepository } from '../../infrastructure/in-memory-user.repository';
+import type { PasswordHasher } from '../ports/password-hasher';
+import { CreateUserCommand, type CreateUserData } from './create-user.command';
+import { CreateUserHandler } from './create-user.handler';
+import { acmeAdmin, acmeEmployee, buildingAdmin, company, NOW } from '../../testing/fixtures';
+
+class FakePasswordHasher implements PasswordHasher {
+  readonly hashed: string[] = [];
+
+  hash(password: string): Promise<string> {
+    this.hashed.push(password);
+
+    return Promise.resolve(`hashed:${password}`);
+  }
+
+  verify(): Promise<boolean> {
+    return Promise.resolve(false);
+  }
+}
+
+async function setup() {
+  const companies = new InMemoryCompanyRepository();
+  const users = new InMemoryUserRepository();
+  const passwords = new FakePasswordHasher();
+  let next = 0;
+
+  await companies.add(company('acme', 'Acme'));
+  await companies.add(company('beta', 'Beta'));
+  const closed = company('closed', 'Closed');
+  closed.deactivate(NOW);
+  await companies.add(closed);
+
+  const handler = new CreateUserHandler(
+    companies,
+    users,
+    passwords,
+    { now: () => NOW },
+    { generate: () => `user-${String((next += 1))}` },
+  );
+
+  return { users, passwords, handler };
+}
+
+function command(actor: Actor, overrides: Partial<CreateUserData> = {}): CreateUserCommand {
+  return new CreateUserCommand({
+    actor,
+    companyId: 'acme',
+    name: 'Bruno Lima',
+    email: 'Bruno@Acme.com',
+    password: 'Initial-Passw0rd',
+    role: 'EMPLOYEE',
+    ...overrides,
+  });
+}
+
+describe('CreateUserHandler', () => {
+  it('creates an active user with the hash of the password and returns its id', async () => {
+    const { users, handler } = await setup();
+
+    const id = await handler.execute(command(buildingAdmin, { role: 'COMPANY_ADMIN' }));
+
+    expect(id).toBe('user-1');
+    expect((await users.findById('acme', 'user-1'))?.toState()).toEqual({
+      id: 'user-1',
+      companyId: 'acme',
+      name: 'Bruno Lima',
+      email: 'bruno@acme.com',
+      passwordHash: 'hashed:Initial-Passw0rd',
+      role: 'COMPANY_ADMIN',
+      isActive: true,
+      deactivatedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+  });
+
+  it('lets a company admin create an employee in their own company', async () => {
+    const { users, handler } = await setup();
+
+    const id = await handler.execute(command(acmeAdmin));
+
+    expect((await users.findById('acme', id))?.isActive).toBe(true);
+  });
+
+  it('does not let a company admin create another company admin, and hashes nothing', async () => {
+    const { passwords, handler } = await setup();
+
+    await expect(
+      handler.execute(command(acmeAdmin, { role: 'COMPANY_ADMIN' })),
+    ).rejects.toBeInstanceOf(ForbiddenActionError);
+    expect(passwords.hashed).toEqual([]);
+  });
+
+  it('does not let an employee create anyone', async () => {
+    const { handler } = await setup();
+
+    await expect(handler.execute(command(acmeEmployee))).rejects.toBeInstanceOf(
+      ForbiddenActionError,
+    );
+  });
+
+  it('answers a company admin as if another company did not exist', async () => {
+    const { handler } = await setup();
+
+    await expect(
+      handler.execute(command(acmeAdmin, { companyId: 'beta', role: 'COMPANY_ADMIN' })),
+    ).rejects.toBeInstanceOf(CompanyNotFoundError);
+  });
+
+  it.each(['missing', 'closed'])('rejects a company that is %s', async (companyId) => {
+    const { handler } = await setup();
+
+    await expect(handler.execute(command(buildingAdmin, { companyId }))).rejects.toBeInstanceOf(
+      CompanyNotFoundError,
+    );
+  });
+
+  it('passes on the conflict of an email already in use', async () => {
+    const { handler } = await setup();
+    await handler.execute(command(buildingAdmin));
+
+    await expect(
+      handler.execute(command(buildingAdmin, { email: ' BRUNO@acme.com' })),
+    ).rejects.toBeInstanceOf(EmailAlreadyInUseError);
+  });
+});

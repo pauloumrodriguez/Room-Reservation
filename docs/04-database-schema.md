@@ -253,7 +253,9 @@ The functions are SECURITY DEFINER (they run with the owner's privileges), have 
 
 ### 6.5 Cascades Triggered by the BUILDING_ADMIN
 
-Deactivating a company or a user cancels bookings, but the bookings policy does not let the BUILDING_ADMIN touch them. The command handler switches the context, inside the same transaction, to the company_id of the affected company before cancelling. The rule of which bookings to cancel stays in the domain; the database only checks that the write stays inside a single tenant.
+Deactivating a company or a user cancels bookings, but the bookings policy does not let the BUILDING_ADMIN touch them. So the command handler runs the whole cascade in one transaction opened inside the affected company: TenantDatabase.runInCompany sets app.company_id to that company and keeps app.role as BUILDING_ADMIN. Only the BUILDING_ADMIN may open a transaction inside another company; for anyone else, the attempt fails before the transaction starts. A COMPANY_ADMIN deactivating an employee runs the same cascade inside their own company.
+
+The rule of which bookings to cancel stays in the domain; the database only checks that every write stays inside a single tenant.
 
 ---
 
@@ -266,22 +268,32 @@ Deactivating a company or a user cancels bookings, but the bookings policy does 
 - **Filling the context:** a global guard checks the access token of every route not marked as public, and an interceptor runs the rest of the request inside TenantContext with the company and role of the token.
 - **Login and refresh:** they run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_user with no company and no role, so RLS shows no company and no user. They read through the functions of section 6.4 and write to refresh_tokens, which has no RLS.
 - **First BUILDING_ADMIN:** npm run db:seed creates it from the SEED_ADMIN_NAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD values of .env. It writes as a BUILDING_ADMIN through TenantDatabase, so the insert passes the users_insert policy, and running it again changes nothing.
-- **One transaction per repository call:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A booking and its guest list are saved in the same transaction (section 5.3), which a Prisma Client extension wrapping each query in its own transaction could not do.
-- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5).
+- **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A booking and its guest list are saved in the same transaction (section 5.3), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole.
+- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5). A 23505 becomes CompanyNameAlreadyInUseError or EmailAlreadyInUseError according to the index that refused the row, companies_active_name_uq or users_email_uq, with no SELECT before the INSERT. A COMPANY_ADMIN cannot see the users of other companies, so only the unique index knows that an email is taken.
 - **Read side of CQRS:** the view and the functions are read with typed $queryRaw. The read model does not need a Prisma model.
 
 ```text
 // shared/infrastructure/database/tenant-database.ts
 async transaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+  const open = this.openTransaction.getStore();
+
+  if (open !== undefined) {
+    return await work(open);
+  }
+
   const tenant = this.context.current();
 
+  return await this.run(tenant.companyId ?? '', tenant.role, work);
+}
+
+private async run<T>(companyId: string, role: string, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
   return await this.prisma.$transaction(async (tx) => {
     await tx.$executeRaw`
       SELECT set_config('role', 'app_user', true),
-             set_config('app.company_id', ${tenant.companyId ?? ''}, true),
-             set_config('app.role', ${tenant.role}, true)`;
+             set_config('app.company_id', ${companyId}, true),
+             set_config('app.role', ${role}, true)`;
 
-    return work(tx);
+    return await this.openTransaction.run(tx, () => work(tx));
   });
 }
 ```

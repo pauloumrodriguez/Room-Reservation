@@ -768,3 +768,79 @@ describe('Booking state', () => {
     expect(booking.slot.startTime).toEqual(state.startTime);
   });
 });
+
+describe('Booking.withdraw', () => {
+  const beforeStart = new Date('2026-12-01T13:59:59Z');
+
+  it('cancels an upcoming booking on behalf of the system and moves to the next version', () => {
+    const booking = Booking.create(validInput());
+
+    expect(booking.withdraw(beforeStart)).toBe(true);
+    expect(booking.status).toBe('CANCELLED');
+    expect(booking.version).toBe(2);
+    expect(booking.updatedAt).toEqual(beforeStart);
+  });
+
+  it('leaves a booking that has already started as it is', () => {
+    const booking = Booking.create(validInput());
+
+    expect(booking.withdraw(new Date('2026-12-01T14:00:00Z'))).toBe(false);
+    expect(booking.status).toBe('CONFIRMED');
+    expect(booking.version).toBe(1);
+  });
+
+  it('leaves a booking that is already cancelled as it is', () => {
+    const booking = Booking.create(validInput());
+    booking.withdraw(NOW);
+
+    expect(booking.withdraw(beforeStart)).toBe(false);
+    expect(booking.version).toBe(2);
+    expect(booking.updatedAt).toEqual(NOW);
+  });
+});
+
+describe('Booking.removeGuest', () => {
+  const beforeStart = new Date('2026-12-01T13:59:59Z');
+
+  function bookingWithGuests(): Booking {
+    return Booking.create(
+      validInput({
+        guestIds: ['guest-1', 'guest-2'],
+        guestCandidates: [guest('guest-1'), guest('guest-2')],
+      }),
+    );
+  }
+
+  it('takes the guest off an upcoming booking and moves to the next version', () => {
+    const booking = bookingWithGuests();
+
+    expect(booking.removeGuest('guest-1', beforeStart)).toBe(true);
+    expect(booking.guestIds).toEqual(['guest-2']);
+    expect(booking.status).toBe('CONFIRMED');
+    expect(booking.version).toBe(2);
+    expect(booking.updatedAt).toEqual(beforeStart);
+  });
+
+  it('changes nothing when the user is not a guest', () => {
+    const booking = bookingWithGuests();
+
+    expect(booking.removeGuest('someone-else', beforeStart)).toBe(false);
+    expect(booking.guestIds).toEqual(['guest-1', 'guest-2']);
+    expect(booking.version).toBe(1);
+  });
+
+  it('leaves a booking that has already started as it is', () => {
+    const booking = bookingWithGuests();
+
+    expect(booking.removeGuest('guest-1', new Date('2026-12-01T14:00:00Z'))).toBe(false);
+    expect(booking.guestIds).toEqual(['guest-1', 'guest-2']);
+  });
+
+  it('leaves a cancelled booking as it is', () => {
+    const booking = bookingWithGuests();
+    booking.withdraw(NOW);
+
+    expect(booking.removeGuest('guest-1', beforeStart)).toBe(false);
+    expect(booking.guestIds).toEqual(['guest-1', 'guest-2']);
+  });
+});

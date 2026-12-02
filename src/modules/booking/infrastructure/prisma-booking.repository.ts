@@ -1,3 +1,4 @@
+import type { Prisma } from '../../../generated/prisma/client';
 import {
   EXCLUSION_VIOLATION,
   postgresErrorCode,
@@ -36,31 +37,33 @@ export class PrismaBookingRepository implements BookingRepository {
 
   async findById(bookingId: string): Promise<Booking | undefined> {
     const row = await this.database.transaction((tx) =>
-      tx.booking.findUnique({
-        where: { id: bookingId },
-        include: { guests: { select: { userId: true }, orderBy: { userId: 'asc' } } },
+      tx.booking.findUnique({ where: { id: bookingId }, include: WITH_GUESTS }),
+    );
+
+    return row === null ? undefined : restore(row);
+  }
+
+  async findUpcomingOfCompany(companyId: string, now: Date): Promise<Booking[]> {
+    return await this.findUpcoming({ companyId }, now);
+  }
+
+  async findUpcomingInvolving(userId: string, now: Date): Promise<Booking[]> {
+    return await this.findUpcoming(
+      { OR: [{ organizerId: userId }, { guests: { some: { userId } } }] },
+      now,
+    );
+  }
+
+  private async findUpcoming(where: Prisma.BookingWhereInput, now: Date): Promise<Booking[]> {
+    const rows = await this.database.transaction((tx) =>
+      tx.booking.findMany({
+        where: { ...where, status: 'CONFIRMED', startTime: { gt: now } },
+        include: WITH_GUESTS,
+        orderBy: { startTime: 'asc' },
       }),
     );
 
-    if (row === null) {
-      return undefined;
-    }
-
-    return Booking.restore({
-      id: row.id,
-      roomId: row.roomId,
-      organizerId: row.organizerId,
-      companyId: row.companyId,
-      title: row.title,
-      startTime: row.startTime,
-      endTime: row.endTime,
-      guestIds: row.guests.map((guest) => guest.userId),
-      allowGuestsToEdit: row.allowGuestsToEdit,
-      status: row.status,
-      version: row.version,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    });
+    return rows.map(restore);
   }
 
   // room_has_conflict() looks at every company's bookings but only answers true or false.
@@ -78,6 +81,31 @@ export class PrismaBookingRepository implements BookingRepository {
 
     return rows[0]?.hasConflict === true;
   }
+}
+
+// Guests in id order, so a booking reads back the same way every time.
+const WITH_GUESTS = {
+  guests: { select: { userId: true }, orderBy: { userId: 'asc' } },
+} satisfies Prisma.BookingInclude;
+
+type BookingRow = Prisma.BookingGetPayload<{ include: typeof WITH_GUESTS }>;
+
+function restore(row: BookingRow): Booking {
+  return Booking.restore({
+    id: row.id,
+    roomId: row.roomId,
+    organizerId: row.organizerId,
+    companyId: row.companyId,
+    title: row.title,
+    startTime: row.startTime,
+    endTime: row.endTime,
+    guestIds: row.guests.map((guest) => guest.userId),
+    allowGuestsToEdit: row.allowGuestsToEdit,
+    status: row.status,
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
 }
 
 function changesOf(state: BookingState) {

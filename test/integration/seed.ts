@@ -17,6 +17,7 @@ export const CLOSED_ROOM_ID = '30000000-0000-4000-8000-000000000003';
 
 export const ACME_EMPLOYEE: Tenant = { companyId: ACME_ID, role: 'EMPLOYEE' };
 export const BETA_EMPLOYEE: Tenant = { companyId: BETA_ID, role: 'EMPLOYEE' };
+export const ACME_ADMIN: Tenant = { companyId: ACME_ID, role: 'COMPANY_ADMIN' };
 export const BUILDING_ADMIN: Tenant = { companyId: null, role: 'BUILDING_ADMIN' };
 
 // Two companies, their people and three rooms. Written as the superuser, so RLS does not apply.

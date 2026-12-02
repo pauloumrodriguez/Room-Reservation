@@ -15,6 +15,24 @@ export class InMemoryBookingRepository implements BookingRepository {
     return Promise.resolve(state === undefined ? undefined : Booking.restore(state));
   }
 
+  findUpcomingOfCompany(companyId: string, now: Date): Promise<Booking[]> {
+    return Promise.resolve(this.upcoming(now).filter((booking) => booking.companyId === companyId));
+  }
+
+  findUpcomingInvolving(userId: string, now: Date): Promise<Booking[]> {
+    return Promise.resolve(
+      this.upcoming(now).filter(
+        (booking) => booking.organizerId === userId || booking.guestIds.includes(userId),
+      ),
+    );
+  }
+
+  private upcoming(now: Date): Booking[] {
+    return [...this.states.values()]
+      .filter((state) => state.status === 'CONFIRMED' && state.startTime > now)
+      .map((state) => Booking.restore(state));
+  }
+
   existsConfirmedOverlapping(
     roomId: string,
     slot: TimeSlot,

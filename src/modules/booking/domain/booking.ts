@@ -179,8 +179,7 @@ export class Booking {
     this.props.title = title;
     this.props.guestIds = guestIds;
     this.props.allowGuestsToEdit = changes.allowGuestsToEdit ?? this.props.allowGuestsToEdit;
-    this.props.version += 1;
-    this.props.updatedAt = input.now;
+    this.touch(input.now);
   }
 
   cancel(input: CancelBookingInput): void {
@@ -192,8 +191,43 @@ export class Booking {
     this.assertStillChangeable(input.now);
 
     this.props.status = 'CANCELLED';
+    this.touch(input.now);
+  }
+
+  // The system cancels on its own when the organizer or the whole company leaves the
+  // building. Only a booking that has not started changes: the rest is history.
+  withdraw(now: Date): boolean {
+    if (!this.isUpcoming(now)) {
+      return false;
+    }
+
+    this.props.status = 'CANCELLED';
+    this.touch(now);
+
+    return true;
+  }
+
+  // Takes a deactivated user off the guest list. It counts as an edit, so a client
+  // holding the previous version (ETag) has to read the booking again.
+  removeGuest(userId: string, now: Date): boolean {
+    if (!this.isUpcoming(now) || !this.props.guestIds.includes(userId)) {
+      return false;
+    }
+
+    this.props.guestIds = this.props.guestIds.filter((guestId) => guestId !== userId);
+    this.touch(now);
+
+    return true;
+  }
+
+  private isUpcoming(now: Date): boolean {
+    return this.props.status === 'CONFIRMED' && now.getTime() < this.props.slot.startTime.getTime();
+  }
+
+  // Every change moves the booking to the next version, which is its ETag.
+  private touch(now: Date): void {
     this.props.version += 1;
-    this.props.updatedAt = input.now;
+    this.props.updatedAt = now;
   }
 
   private editAccessOf(actor: BookingActor): EditAccess {

@@ -26,4 +26,6 @@ export interface RefreshTokenStore {
   // when two requests race with the same token.
   rotate(currentId: string, next: NewRefreshToken, now: Date): Promise<boolean>;
   revokeFamily(familyId: string, now: Date): Promise<void>;
+  // Ends every session of the users, as when they or their company are deactivated.
+  revokeAllOfUsers(userIds: readonly string[], now: Date): Promise<void>;
 }

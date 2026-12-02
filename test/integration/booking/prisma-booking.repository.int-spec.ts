@@ -73,6 +73,8 @@ function betaBooking(options: { id: string; start: string; end: string }) {
 
 const BOOKING_1 = '40000000-0000-4000-8000-000000000001';
 const BOOKING_2 = '40000000-0000-4000-8000-000000000002';
+const BOOKING_3 = '40000000-0000-4000-8000-000000000003';
+const BETA_BOOKING = '40000000-0000-4000-8000-000000000004';
 const UNKNOWN_BOOKING = '40000000-0000-4000-8000-000000000099';
 
 describe('PrismaBookingRepository', () => {
@@ -287,6 +289,60 @@ describe('PrismaBookingRepository', () => {
       );
 
       expect(exists).toBe(false);
+    });
+  });
+
+  describe('upcoming bookings', () => {
+    // 13:00Z is before the 14:00Z booking and after the one at 12:00Z.
+    const now = at('13:00');
+
+    beforeEach(async () => {
+      const started = acmeBooking({ id: BOOKING_2, start: '12:00', end: '13:00' });
+      const cancelled = acmeBooking({ id: BOOKING_3, start: '18:00', end: '19:00' });
+
+      await as(ACME_EMPLOYEE, async () => {
+        await repository.save(
+          acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00', guestIds: [ACME_GUEST_ID] }),
+        );
+        await repository.save(started);
+        await repository.save(cancelled);
+        cancelled.withdraw(NOW);
+        await repository.save(cancelled);
+      });
+      await as(BETA_EMPLOYEE, () =>
+        repository.save(betaBooking({ id: BETA_BOOKING, start: '16:00', end: '17:00' })),
+      );
+    });
+
+    const idsOf = (bookings: Booking[]) => bookings.map((booking) => booking.id);
+
+    it('finds the confirmed bookings of the company that have not started', async () => {
+      const found = await as(ACME_EMPLOYEE, () => repository.findUpcomingOfCompany(ACME_ID, now));
+
+      expect(idsOf(found)).toEqual([BOOKING_1]);
+      expect(found[0]?.guestIds).toEqual([ACME_GUEST_ID]);
+    });
+
+    it('sees nothing of another company, even when asked for it', async () => {
+      const found = await as(ACME_EMPLOYEE, () => repository.findUpcomingOfCompany(BETA_ID, now));
+
+      expect(found).toEqual([]);
+    });
+
+    it('finds the upcoming bookings a user organizes', async () => {
+      const found = await as(ACME_EMPLOYEE, () =>
+        repository.findUpcomingInvolving(ACME_ORGANIZER_ID, now),
+      );
+
+      expect(idsOf(found)).toEqual([BOOKING_1]);
+    });
+
+    it('finds the upcoming bookings a user is a guest of', async () => {
+      const found = await as(ACME_EMPLOYEE, () =>
+        repository.findUpcomingInvolving(ACME_GUEST_ID, now),
+      );
+
+      expect(idsOf(found)).toEqual([BOOKING_1]);
     });
   });
 });

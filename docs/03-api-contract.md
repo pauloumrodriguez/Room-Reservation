@@ -241,10 +241,10 @@ Seven endpoints. Every authenticated user can read active rooms and availability
 | :------------------------------ | :------------- | :------ | :---------------------- |
 | POST /rooms                     | BUILDING_ADMIN | 201     | 400, 401, 403, 409      |
 | GET /rooms                      | Authenticated  | 200     | 400, 401                |
-| GET /rooms/{roomId}             | Authenticated  | 200     | 401, 404                |
+| GET /rooms/{roomId}             | Authenticated  | 200     | 400, 401, 404           |
 | PATCH /rooms/{roomId}           | BUILDING_ADMIN | 200     | 400, 401, 403, 404, 409 |
-| POST /rooms/{roomId}/deactivate | BUILDING_ADMIN | 204     | 401, 403, 404, 409      |
-| POST /rooms/{roomId}/activate   | BUILDING_ADMIN | 204     | 401, 403, 404           |
+| POST /rooms/{roomId}/deactivate | BUILDING_ADMIN | 204     | 400, 401, 403, 404, 409 |
+| POST /rooms/{roomId}/activate   | BUILDING_ADMIN | 204     | 400, 401, 403, 404      |
 | GET /availability               | Authenticated  | 200     | 400, 401, 404           |
 
 ### 4.1 POST /rooms and PATCH /rooms/{roomId}
@@ -253,28 +253,41 @@ Seven endpoints. Every authenticated user can read active rooms and availability
 // Request (POST: both fields required; PATCH: either one)
 { "name": "Ipe Room", "capacity": 8 }
 
-// 201 Created or 200 OK
+// 201 Created, Location: /api/v1/rooms/0193... (POST) or 200 OK (PATCH)
 { "id": "0193...", "name": "Ipe Room", "capacity": 8, "isActive": true }
 ```
 
-- name: 2 to 60 characters, unique among rooms. Duplicate: 409 ROOM_NAME_ALREADY_IN_USE.
+- name: 2 to 60 characters, after removing the spaces around it. Unique among all rooms, inactive ones included, ignoring case: a duplicate returns 409 ROOM_NAME_ALREADY_IN_USE. A room may change the case of its own name.
 - capacity: integer from 1 to 100.
-- Reducing capacity below the number of participants of some future CONFIRMED booking: 409 ROOM_HAS_FUTURE_BOOKINGS. The detail states how many bookings are blocking the change.
+- PATCH changes only the fields it receives. A body without name and capacity returns 400 with the code EMPTY_BODY in errors, and null is refused like any other wrong type. Name and capacity change together or nothing changes.
+- A future booking is a CONFIRMED booking that has not started yet. A booking in progress can no longer change, so it never blocks a room change.
+- Reducing capacity below the number of participants (organizer and guests) of some future booking: 409 ROOM_HAS_FUTURE_BOOKINGS. The detail states how many bookings are blocking the change: "2 future bookings have more participants than the new capacity of 6."
 
 ### 4.2 POST /rooms/{roomId}/deactivate and POST /rooms/{roomId}/activate
 
-No body. deactivate with a future CONFIRMED booking in the room: 409 ROOM_HAS_FUTURE_BOOKINGS. Activating a room that is already active (or deactivating a room that is already inactive) responds 204 without changing anything: the action is idempotent.
+No body. deactivate with a future booking in the room: 409 ROOM_HAS_FUTURE_BOOKINGS, with the count in the detail: "The room has 3 future bookings." Activating a room that is already active (or deactivating a room that is already inactive) responds 204 without changing anything: the action is idempotent.
 
 ### 4.3 GET /rooms and GET /rooms/{roomId}
 
-Lists active rooms, without pagination (a floor has few rooms). Filter ?minCapacity=6. BUILDING_ADMIN can pass ?includeInactive=true; for other roles the parameter is ignored. An inactive room requested by id by anyone other than the BUILDING_ADMIN: 404.
+Lists active rooms ordered by name, without pagination (a floor has few rooms). The response keeps the envelope of the other lists, without nextCursor:
+
+```text
+// GET /api/v1/rooms?minCapacity=6
+// 200 OK
+{ "data": [{ "id": "0193...", "name": "Ipe Room", "capacity": 8, "isActive": true }] }
+```
+
+- minCapacity: integer from 1 to 100, optional.
+- includeInactive: true or false. Only the BUILDING_ADMIN can use it; for other roles the parameter is ignored.
+- An inactive room requested by id by anyone other than the BUILDING_ADMIN: 404 ROOM_NOT_FOUND, the same answer as for a room that does not exist.
 
 ### 4.4 GET /availability
 
 The occupancy grid for one day (ListRoomAvailabilityQuery). This is where the privacy rule between companies comes into play.
 
-- date is required, YYYY-MM-DD in the building time zone. Without it: 400.
-- roomId is optional. Without it, the grid for all active rooms on that day is returned. Nonexistent room: 404.
+- date is required: a real day in the YYYY-MM-DD format, in the building time zone. Any day, past or future. Without it, or with a day the calendar does not have (2026-02-30): 400.
+- roomId is optional. Without it, the grid has every active room on that day, ordered by name. Nonexistent room: 404 ROOM_NOT_FOUND. An inactive room is also 404 for anyone other than the BUILDING_ADMIN, as in GET /rooms/{roomId}.
+- The day starts and ends at local midnight. A room without bookings comes with an empty occupied list.
 
 ```text
 // GET /api/v1/availability?date=2026-12-01&roomId=0193...a1
@@ -313,7 +326,7 @@ The occupancy grid for one day (ListRoomAvailabilityQuery). This is where the pr
 }
 ```
 
-The first interval belongs to another company: booking is null, with no id, title or organizer. The second belongs to the user's company and includes the summary. For the BUILDING_ADMIN, every booking is null. CANCELLED bookings do not appear. The client computes the free slots from businessHours, slotMinutes and occupied.
+The first interval belongs to another company: booking is null, with no id, title or organizer. The second belongs to the user's company and includes the summary; guestCount does not count the organizer. For the BUILDING_ADMIN, every booking is null. CANCELLED bookings do not appear. The client computes the free slots from businessHours, slotMinutes and occupied.
 
 ---
 

@@ -1,5 +1,4 @@
 import type { Actor } from '../../../shared/domain/actor';
-import type { UnitOfWork } from '../../../shared/application/unit-of-work';
 import { Company } from '../domain/company';
 import { type CompanyUserRole, User } from '../domain/user';
 import type { UpcomingBookingsReleaser } from '../application/ports/upcoming-bookings-releaser';
@@ -31,18 +30,6 @@ export function user(id: string, companyId: string, role: CompanyUserRole = 'EMP
     role,
     now: CREATED_AT,
   });
-}
-
-// Runs the work right away and remembers the company of each transaction. The
-// all-or-nothing part is a database matter, covered by the integration tests.
-export class RecordingUnitOfWork implements UnitOfWork {
-  readonly companies: string[] = [];
-
-  async runInCompany<T>(companyId: string, work: () => Promise<T>): Promise<T> {
-    this.companies.push(companyId);
-
-    return await work();
-  }
 }
 
 export class RecordingBookingsReleaser implements UpcomingBookingsReleaser {

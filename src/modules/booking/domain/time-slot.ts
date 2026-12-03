@@ -1,13 +1,11 @@
 import { DomainError } from '../../../shared/domain/domain-error';
 import { RuleViolationsError } from '../../../shared/domain/rule-violations-error';
 import { toLocalParts } from './building-time';
+import { CLOSING_MINUTE, OPENING_MINUTE, SLOT_MINUTES } from './business-hours';
 import { BookingTooShortError } from './errors/booking-too-short.error';
 import { InvalidTimeGranularityError } from './errors/invalid-time-granularity.error';
 import { OutsideBusinessHoursError } from './errors/outside-business-hours.error';
 
-const OPENING_MINUTE = 8 * 60;
-const CLOSING_MINUTE = 23 * 60;
-const GRID_MINUTES = 15;
 const MINIMUM_DURATION_MS = 30 * 60 * 1000;
 
 export class TimeSlot {
@@ -62,7 +60,7 @@ function isOnTimeGrid(instant: Date): boolean {
   const { minute } = toLocalParts(instant);
 
   return (
-    minute % GRID_MINUTES === 0 &&
+    minute % SLOT_MINUTES === 0 &&
     instant.getUTCSeconds() === 0 &&
     instant.getUTCMilliseconds() === 0
   );

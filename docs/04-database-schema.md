@@ -162,14 +162,16 @@ Two requirements for the GiST index to actually be used:
 
 Every possible race has a protection in the database, and every protection maps to an error already defined in the API contract.
 
-| Race                                                      | Database protection                       | Signal                            | API response                           |
-| :-------------------------------------------------------- | :---------------------------------------- | :-------------------------------- | :------------------------------------- |
-| Two bookings for the same room and time, from any company | EXCLUDE USING gist                        | Error 23P01                       | 409 BOOKING_CONFLICT                   |
-| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2 | 0 rows affected                   | 412 VERSION_MISMATCH                   |
-| Edit and cancel at the same time                          | The same version check                    | 0 rows affected                   | 412 VERSION_MISMATCH                   |
-| Two users created with the same email                     | Unique index                              | Error 23505                       | 409 EMAIL_ALREADY_IN_USE               |
-| The same POST /bookings resent by a network retry         | idempotency_keys primary key              | Error 23505 on the second request | Returns the stored response            |
-| Reuse of a stolen refresh token                           | used_at set on first use                  | Token already used                | 401 and revocation of the whole family |
+| Race                                                      | Database protection                                 | Signal                            | API response                                       |
+| :-------------------------------------------------------- | :-------------------------------------------------- | :-------------------------------- | :------------------------------------------------- |
+| Two bookings for the same room and time, from any company | EXCLUDE USING gist                                  | Error 23P01                       | 409 BOOKING_CONFLICT                               |
+| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2           | 0 rows affected                   | 412 VERSION_MISMATCH                               |
+| Edit and cancel at the same time                          | The same version check                              | 0 rows affected                   | 412 VERSION_MISMATCH                               |
+| Two users created with the same email                     | Unique index                                        | Error 23505                       | 409 EMAIL_ALREADY_IN_USE                           |
+| Two rooms with the same name                              | Unique index                                        | Error 23505                       | 409 ROOM_NAME_ALREADY_IN_USE                       |
+| Two changes of the same room at the same time             | SELECT ... FOR UPDATE on the room row (section 5.3) | The second transaction waits      | Each change decides on the room the other one left |
+| The same POST /bookings resent by a network retry         | idempotency_keys primary key                        | Error 23505 on the second request | Returns the stored response                        |
+| Reuse of a stolen refresh token                           | used_at set on first use                            | Token already used                | 401 and revocation of the whole family             |
 
 ### 5.1 The EXCLUDE Constraint
 
@@ -188,9 +190,15 @@ In plain English: "there cannot be two CONFIRMED rows with the same room_id whos
 2. Session B (company Beta) tries 14:30 to 15:30 in the same room. Postgres makes B wait, because the outcome depends on whether A commits or rolls back.
 3. A commits. B wakes up and receives error 23P01, which the API maps to 409 BOOKING_CONFLICT.
 
-No SELECT ... FOR UPDATE and no manual locking in the application code.
+Bookings need no SELECT ... FOR UPDATE and no manual locking in the application code: the constraint settles the race.
 
-### 5.3 Transaction Boundaries
+### 5.3 Room Changes
+
+PATCH /rooms/{roomId}, deactivate and activate open a transaction with TenantDatabase.run and read the room with SELECT ... FOR UPDATE. The lock holds until COMMIT or ROLLBACK, so a second change of the same room waits for the first one to end and then reads the room it left. While the room is locked, the command counts the future bookings in its way (section 6.4) and saves the room, or changes nothing.
+
+Only the BUILDING_ADMIN can lock a room. FOR UPDATE is checked against the UPDATE policy of rooms, and that policy only lets the BUILDING_ADMIN through.
+
+### 5.4 Transaction Boundaries
 
 The repository saves the booking and its guest list in the same transaction. Cascades (deactivating a user or a company) also run in a single transaction: either everything is cancelled, or nothing changes.
 
@@ -242,12 +250,14 @@ Note that bookings has no exception for the BUILDING_ADMIN: the rule "the buildi
 
 Four legitimate needs read data across all companies. Each one has a dedicated access point that returns only the minimum.
 
-| Need                                                              | Access point                                                                               | What it returns                                        |
-| :---------------------------------------------------------------- | :----------------------------------------------------------------------------------------- | :----------------------------------------------------- |
-| Occupancy grid (GET /availability)                                | View room_occupancy                                                                        | room_id, start_time, end_time. No id, title or company |
-| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                     | Only true or false                                     |
-| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_max_future_attendees(room) | A count or a single number                             |
-| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                 | One user, with active flags                            |
+| Need                                                              | Access point                                                                                                  | What it returns                                        |
+| :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------- |
+| Occupancy grid (GET /availability)                                | View room_occupancy                                                                                           | room_id, start_time, end_time. No id, title or company |
+| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                                        | Only true or false                                     |
+| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only                                            |
+| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                                    | One user, with active flags                            |
+
+The grid also shows the caller's own bookings in detail. It joins room_occupancy with bookings by room and start time, which the EXCLUDE constraint makes unique, and the join only matches the caller's company. The bookings policy stands behind it: even a wrong company in the join cannot bring back another company's booking. The BUILDING_ADMIN has no company, so it sees only the times.
 
 The functions are SECURITY DEFINER (they run with the owner's privileges), have a fixed search_path (without it, someone could hijack the function by creating an object with the same name) and have EXECUTE revoked from PUBLIC.
 
@@ -268,8 +278,8 @@ The rule of which bookings to cancel stays in the domain; the database only chec
 - **Filling the context:** a global guard checks the access token of every route not marked as public, and an interceptor runs the rest of the request inside TenantContext with the company and role of the token.
 - **Login and refresh:** they run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_user with no company and no role, so RLS shows no company and no user. They read through the functions of section 6.4 and write to refresh_tokens, which has no RLS.
 - **First BUILDING_ADMIN:** npm run db:seed creates it from the SEED_ADMIN_NAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD values of .env. It writes as a BUILDING_ADMIN through TenantDatabase, so the insert passes the users_insert policy, and running it again changes nothing.
-- **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A booking and its guest list are saved in the same transaction (section 5.3), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole.
-- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5). A 23505 becomes CompanyNameAlreadyInUseError or EmailAlreadyInUseError according to the index that refused the row, companies_active_name_uq or users_email_uq, with no SELECT before the INSERT. A COMPANY_ADMIN cannot see the users of other companies, so only the unique index knows that an email is taken.
+- **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A booking and its guest list are saved in the same transaction (section 5.4), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole. TenantDatabase.run opens one with the caller's own tenant, which is how a room command keeps the room locked from the read to the save (section 5.3).
+- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5). A 23505 becomes CompanyNameAlreadyInUseError, EmailAlreadyInUseError or RoomNameAlreadyInUseError according to the index that refused the row, companies_active_name_uq, users_email_uq or rooms_name_uq, with no SELECT before the INSERT or the UPDATE. A COMPANY_ADMIN cannot see the users of other companies, so only the unique index knows that an email is taken.
 - **Read side of CQRS:** the view and the functions are read with typed $queryRaw. The read model does not need a Prisma model.
 
 ```text
@@ -283,10 +293,10 @@ async transaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
 
   const tenant = this.context.current();
 
-  return await this.run(tenant.companyId ?? '', tenant.role, work);
+  return await this.start(tenant.companyId ?? '', tenant.role, work);
 }
 
-private async run<T>(companyId: string, role: string, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+private async start<T>(companyId: string, role: string, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
   return await this.prisma.$transaction(async (tx) => {
     await tx.$executeRaw`
       SELECT set_config('role', 'app_user', true),

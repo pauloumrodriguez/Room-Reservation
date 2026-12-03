@@ -30,14 +30,20 @@ export class TenantDatabase implements UnitOfWork {
 
     const tenant = this.context.current();
 
-    return await this.run(tenant.companyId ?? '', tenant.role, work);
+    return await this.start(tenant.companyId ?? '', tenant.role, work);
+  }
+
+  // One transaction with the caller's own tenant. Every repository called inside the
+  // work joins it, so their writes commit together.
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    return await this.transaction(() => work());
   }
 
   // For login and refresh, which run before anyone is identified. RLS then shows no
   // company and no user: the only ways in are the SECURITY DEFINER functions made for
   // authentication and the refresh_tokens table.
   async anonymousTransaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
-    return await this.run('', '', work);
+    return await this.start('', '', work);
   }
 
   // One transaction inside the given company, with the caller's role. The bookings
@@ -51,10 +57,10 @@ export class TenantDatabase implements UnitOfWork {
       throw new CompanyOutOfReachError();
     }
 
-    return await this.run(companyId, tenant.role, () => work());
+    return await this.start(companyId, tenant.role, () => work());
   }
 
-  private async run<T>(
+  private async start<T>(
     companyId: string,
     role: string,
     work: (tx: TenantTransaction) => Promise<T>,

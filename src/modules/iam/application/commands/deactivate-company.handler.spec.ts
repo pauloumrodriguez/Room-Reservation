@@ -9,9 +9,9 @@ import {
   company,
   NOW,
   RecordingBookingsReleaser,
-  RecordingUnitOfWork,
   user,
 } from '../../testing/fixtures';
+import { RecordingUnitOfWork } from '../../../../shared/testing/recording-unit-of-work';
 
 const EXPIRES_AT = new Date('2026-12-08T12:00:00Z');
 

@@ -3,7 +3,15 @@ import { CompanyOutOfReachError } from '../../../src/shared/infrastructure/datab
 import { MissingTenantContextError } from '../../../src/shared/infrastructure/database/missing-tenant-context.error';
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
-import { ACME_ADMIN, ACME_EMPLOYEE, ACME_ID, BETA_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
+import {
+  ACME_ADMIN,
+  ACME_EMPLOYEE,
+  ACME_ID,
+  BETA_ID,
+  BUILDING_ADMIN,
+  MAIN_ROOM_ID,
+  seedBuilding,
+} from '../seed';
 import { clearDatabase, connect } from '../test-database';
 
 interface SessionInfo {
@@ -163,6 +171,48 @@ describe('TenantDatabase', () => {
       ).rejects.toThrow('Something broke');
 
       await expect(acmeName()).resolves.toBe('Acme');
+    });
+  });
+
+  describe('run', () => {
+    const renameMainRoom = (name: string) =>
+      database.transaction((tx) => tx.room.update({ where: { id: MAIN_ROOM_ID }, data: { name } }));
+
+    const mainRoomName = async () =>
+      (await prisma.room.findUniqueOrThrow({ where: { id: MAIN_ROOM_ID } })).name;
+
+    it('runs the work with the tenant of the context, in no other company', async () => {
+      const session = await context.run(BUILDING_ADMIN, () =>
+        database.run(() => database.transaction((tx) => readSession(tx))),
+      );
+
+      expect(session).toEqual([
+        { currentUser: 'app_user', companyId: null, role: 'BUILDING_ADMIN' },
+      ]);
+    });
+
+    it('keeps every write of the work when it succeeds', async () => {
+      await context.run(BUILDING_ADMIN, () =>
+        database.run(async () => {
+          await renameMainRoom('Main One');
+          await renameMainRoom('Main Two');
+        }),
+      );
+
+      await expect(mainRoomName()).resolves.toBe('Main Two');
+    });
+
+    it('undoes every write of the work when it fails halfway', async () => {
+      await expect(
+        context.run(BUILDING_ADMIN, () =>
+          database.run(async () => {
+            await renameMainRoom('Main One');
+            throw new Error('Something broke after the first write.');
+          }),
+        ),
+      ).rejects.toThrow('Something broke');
+
+      await expect(mainRoomName()).resolves.toBe('Main');
     });
   });
 });

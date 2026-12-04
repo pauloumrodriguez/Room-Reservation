@@ -6,6 +6,7 @@ import { TenantContext } from '../../../src/shared/infrastructure/database/tenan
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_ADMIN, BUILDING_ADMIN, MAIN_ROOM_ID, seedBuilding } from '../seed';
 import { clearDatabase, connect } from '../test-database';
+import { sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
 const NEW_ROOM_ID = '30000000-0000-4000-8000-000000000011';
@@ -140,24 +141,3 @@ describe('PrismaRoomRepository', () => {
     expect(events).toEqual(['first locked the room', 'first ended', 'second locked the room']);
   });
 });
-
-async function sessionsWaitingForALock(prisma: PrismaClient): Promise<number> {
-  const rows = await prisma.$queryRaw<{ waiting: number }[]>`
-    SELECT count(*)::integer AS "waiting"
-    FROM pg_stat_activity
-    WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-
-  return rows[0]?.waiting ?? 0;
-}
-
-async function waitUntil(condition: () => boolean | Promise<boolean>): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (await condition()) {
-      return;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-
-  throw new Error('The condition never became true.');
-}

@@ -1,4 +1,5 @@
 import { RuleViolationsError } from '../../../../shared/domain/rule-violations-error';
+import { RecordingUnitOfWork } from '../../../../shared/testing/recording-unit-of-work';
 import { RoomNotFoundError } from '../../../room/domain/errors/room-not-found.error';
 import { Booking } from '../../domain/booking';
 import type { BookingActor } from '../../domain/booking-actor';
@@ -6,6 +7,7 @@ import type { RoomSnapshot, UserSnapshot } from '../../domain/booking-snapshots'
 import { BookingConflictError } from '../../domain/errors/booking-conflict.error';
 import { BookingNotFoundError } from '../../domain/errors/booking-not-found.error';
 import { InMemoryBookingRepository } from '../../infrastructure/in-memory-booking.repository';
+import type { RoomReader } from '../ports/room-reader';
 import {
   UpdateBookingCommand,
   type UpdateBookingChanges,
@@ -61,14 +63,25 @@ async function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] }
   // 13:00 to 14:00 in Sao Paulo, another company, in room-2
   await bookings.save(seed('other-booking', 'company-2', roomTwo, '16:00', '17:00'));
 
+  const unitOfWork = new RecordingUnitOfWork();
+  // Each lock is written down with where it happened: it only holds inside a transaction.
+  const locks: string[] = [];
+  const rooms: RoomReader = {
+    lockForBooking: (roomId) => {
+      locks.push(unitOfWork.inside ? roomId : `${roomId} outside a transaction`);
+
+      return Promise.resolve(roomList.find((room) => room.id === roomId));
+    },
+  };
   const handler = new UpdateBookingHandler(
+    unitOfWork,
     bookings,
-    { findById: (roomId) => Promise.resolve(roomList.find((room) => room.id === roomId)) },
+    rooms,
     { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
     { now: () => NOW },
   );
 
-  return { handler, bookings };
+  return { handler, bookings, unitOfWork, locks };
 }
 
 function command(
@@ -108,12 +121,22 @@ describe('UpdateBookingHandler', () => {
     expect(saved?.updatedAt).toEqual(NOW);
   });
 
-  it('moves the booking to another room', async () => {
-    const { handler, bookings } = await setup();
+  it('locks the current room and writes the change inside one transaction', async () => {
+    const { handler, unitOfWork, locks } = await setup();
+
+    await handler.execute(command({ title: 'Sprint planning (moved)' }));
+
+    expect(locks).toEqual(['room-1']);
+    expect(unitOfWork.runs).toBe(1);
+  });
+
+  it('moves the booking to another room, locking that room', async () => {
+    const { handler, bookings, locks } = await setup();
 
     await handler.execute(command({ roomId: 'room-2' }));
 
     expect((await bookings.findById('booking-1'))?.roomId).toBe('room-2');
+    expect(locks).toEqual(['room-2']);
   });
 
   it('rejects a room that does not exist and saves nothing', async () => {

@@ -82,7 +82,7 @@ erDiagram
         uuid user_id PK, FK
         uuid key PK
         uuid company_id FK
-        char request_hash "SHA-256 of the payload"
+        char request_hash "SHA-256 of the normalized request"
         smallint response_status
         jsonb response_body
         timestamptz expires_at
@@ -103,7 +103,7 @@ The company side of COMPANIES to USERS is optional because the BUILDING_ADMIN do
 | bookings         | Bookings                                | Yes             | Composite FK to the organizer, EXCLUDE constraint against overlap, CHECKs for the time grid and duration.              |
 | booking_guests   | Guests (many-to-many)                   | Yes             | Composite FKs that force the guest and the booking to belong to the same company.                                      |
 | refresh_tokens   | Sessions                                | No              | Stores only the token hash. family_id allows revoking the whole chain when reuse is detected.                          |
-| idempotency_keys | Stored responses of POST /bookings      | Yes             | PK (user_id, key). Rows expire after 24h.                                                                              |
+| idempotency_keys | Keys sent to POST /bookings             | Yes             | PK (user_id, key). response_body keeps only the id of the booking the key created. Rows expire after 24h.              |
 
 ### 3.1 Composite Tenant Foreign Keys
 
@@ -162,16 +162,17 @@ Two requirements for the GiST index to actually be used:
 
 Every possible race has a protection in the database, and every protection maps to an error already defined in the API contract.
 
-| Race                                                      | Database protection                                 | Signal                            | API response                                       |
-| :-------------------------------------------------------- | :-------------------------------------------------- | :-------------------------------- | :------------------------------------------------- |
-| Two bookings for the same room and time, from any company | EXCLUDE USING gist                                  | Error 23P01                       | 409 BOOKING_CONFLICT                               |
-| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2           | 0 rows affected                   | 412 VERSION_MISMATCH                               |
-| Edit and cancel at the same time                          | The same version check                              | 0 rows affected                   | 412 VERSION_MISMATCH                               |
-| Two users created with the same email                     | Unique index                                        | Error 23505                       | 409 EMAIL_ALREADY_IN_USE                           |
-| Two rooms with the same name                              | Unique index                                        | Error 23505                       | 409 ROOM_NAME_ALREADY_IN_USE                       |
-| Two changes of the same room at the same time             | SELECT ... FOR UPDATE on the room row (section 5.3) | The second transaction waits      | Each change decides on the room the other one left |
-| The same POST /bookings resent by a network retry         | idempotency_keys primary key                        | Error 23505 on the second request | Returns the stored response                        |
-| Reuse of a stolen refresh token                           | used_at set on first use                            | Token already used                | 401 and revocation of the whole family             |
+| Race                                                      | Database protection                                        | Signal                                     | API response                                       |
+| :-------------------------------------------------------- | :--------------------------------------------------------- | :----------------------------------------- | :------------------------------------------------- |
+| Two bookings for the same room and time, from any company | EXCLUDE USING gist                                         | Error 23P01                                | 409 BOOKING_CONFLICT                               |
+| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2                  | 0 rows affected                            | 412 VERSION_MISMATCH                               |
+| Edit and cancel at the same time                          | The same version check                                     | 0 rows affected                            | 412 VERSION_MISMATCH                               |
+| Two users created with the same email                     | Unique index                                               | Error 23505                                | 409 EMAIL_ALREADY_IN_USE                           |
+| Two rooms with the same name                              | Unique index                                               | Error 23505                                | 409 ROOM_NAME_ALREADY_IN_USE                       |
+| Two changes of the same room at the same time             | SELECT ... FOR UPDATE on the room row (section 5.3)        | The second transaction waits               | Each change decides on the room the other one left |
+| A booking written while its room changes                  | FOR SHARE against FOR UPDATE on the room row (section 5.3) | The later transaction waits                | Each one decides on the room the other one left    |
+| The same POST /bookings resent by a network retry         | idempotency_keys primary key (section 5.5)                 | The second request waits for the first one | Returns the same booking again                     |
+| Reuse of a stolen refresh token                           | used_at set on first use                                   | Token already used                         | 401 and revocation of the whole family             |
 
 ### 5.1 The EXCLUDE Constraint
 
@@ -190,17 +191,37 @@ In plain English: "there cannot be two CONFIRMED rows with the same room_id whos
 2. Session B (company Beta) tries 14:30 to 15:30 in the same room. Postgres makes B wait, because the outcome depends on whether A commits or rolls back.
 3. A commits. B wakes up and receives error 23P01, which the API maps to 409 BOOKING_CONFLICT.
 
-Bookings need no SELECT ... FOR UPDATE and no manual locking in the application code: the constraint settles the race.
+Two bookings need no lock between them: the constraint settles the race. The only lock a booking takes is a shared one on its room (section 5.3), and shared locks do not wait for each other.
 
 ### 5.3 Room Changes
 
 PATCH /rooms/{roomId}, deactivate and activate open a transaction with TenantDatabase.run and read the room with SELECT ... FOR UPDATE. The lock holds until COMMIT or ROLLBACK, so a second change of the same room waits for the first one to end and then reads the room it left. While the room is locked, the command counts the future bookings in its way (section 6.4) and saves the room, or changes nothing.
 
-Only the BUILDING_ADMIN can lock a room. FOR UPDATE is checked against the UPDATE policy of rooms, and that policy only lets the BUILDING_ADMIN through.
+Only the BUILDING_ADMIN can lock a room with FOR UPDATE. FOR UPDATE is checked against the UPDATE policy of rooms, and that policy only lets the BUILDING_ADMIN through.
+
+Creating or editing a booking reads its room through the function room_lock_for_booking (section 6.4), which locks the row with FOR SHARE until the transaction ends. FOR SHARE waits for FOR UPDATE and the other way round, but not for another FOR SHARE. So a room change waits for the bookings being written in that room, and a booking that arrives during a room change waits for it and then checks the room it left: still active, and with what capacity. Without this lock, a deactivation could count no future bookings while a booking for the same room was still being written, and both would commit. Cancelling does not lock the room, since freeing a time slot cannot break a rule of the room.
 
 ### 5.4 Transaction Boundaries
 
-The repository saves the booking and its guest list in the same transaction. Cascades (deactivating a user or a company) also run in a single transaction: either everything is cancelled, or nothing changes.
+Creating, editing and cancelling a booking each run in one transaction opened by TenantDatabase.run: the room lock, the idempotency key, the booking and its guest list commit or roll back together. Cascades (deactivating a user or a company) also run in a single transaction: either everything is cancelled, or nothing changes.
+
+### 5.5 Idempotency Keys
+
+POST /bookings with an Idempotency-Key writes the key first, in the same transaction that creates the booking, with the id the new booking will have:
+
+```text
+INSERT INTO idempotency_keys (user_id, key, ..., response_body, created_at, expires_at)
+VALUES (..., jsonb_build_object('bookingId', '<new booking id>'), now, now + 24h)
+ON CONFLICT (user_id, key) DO UPDATE SET ...
+  WHERE idempotency_keys.expires_at <= EXCLUDED.created_at
+RETURNING request_hash, response_body->>'bookingId'
+```
+
+- **A new or expired key:** the row is written and the booking is created.
+- **A live key:** the row stays as it is and the request reads it. The same request_hash answers the booking the key created; another hash is 422 IDEMPOTENCY_KEY_REUSED.
+- **A key still held by a request in progress:** the INSERT waits on the primary key for that transaction to end, then reads the key it left, or takes it if that request rolled back.
+
+Only a booking that was created keeps its key: a refused request rolls back and frees it, so the client can fix the request and send it again with the same key. request_hash is the SHA-256 of the request in a normal form (the instants in UTC, the guests sorted without repeats), so the same booking written another way is the same request.
 
 ---
 
@@ -248,14 +269,15 @@ Note that bookings has no exception for the BUILDING_ADMIN: the rule "the buildi
 
 ### 6.4 Cross-Tenant Access Points
 
-Four legitimate needs read data across all companies. Each one has a dedicated access point that returns only the minimum.
+Five legitimate needs go past what the policies allow. Each one has a dedicated access point that returns only the minimum.
 
-| Need                                                              | Access point                                                                                                  | What it returns                                        |
-| :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------- |
-| Occupancy grid (GET /availability)                                | View room_occupancy                                                                                           | room_id, start_time, end_time. No id, title or company |
-| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                                        | Only true or false                                     |
-| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only                                            |
-| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                                    | One user, with active flags                            |
+| Need                                                              | Access point                                                                                                  | What it returns                                                  |
+| :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------- |
+| Occupancy grid (GET /availability)                                | View room_occupancy                                                                                           | room_id, start_time, end_time. No id, title or company           |
+| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                                        | Only true or false                                               |
+| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only                                                      |
+| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                                    | One user, with active flags                                      |
+| Locking the room of a booking being written (section 5.3)         | Function room_lock_for_booking(room)                                                                          | id, capacity and active flag of that room, locked with FOR SHARE |
 
 The grid also shows the caller's own bookings in detail. It joins room_occupancy with bookings by room and start time, which the EXCLUDE constraint makes unique, and the join only matches the caller's company. The bookings policy stands behind it: even a wrong company in the join cannot bring back another company's booking. The BUILDING_ADMIN has no company, so it sees only the times.
 

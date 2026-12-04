@@ -8,6 +8,8 @@ export interface CreateBookingData {
   endTime: Date;
   guestIds: readonly string[];
   allowGuestsToEdit: boolean;
+  // Sent by the client so a retry of the same request does not book twice.
+  idempotencyKey?: string;
 }
 
 export class CreateBookingCommand {

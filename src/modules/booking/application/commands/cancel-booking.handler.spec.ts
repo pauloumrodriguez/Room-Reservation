@@ -1,3 +1,4 @@
+import { RecordingUnitOfWork } from '../../../../shared/testing/recording-unit-of-work';
 import { Booking } from '../../domain/booking';
 import type { BookingActor } from '../../domain/booking-actor';
 import { BookingAlreadyStartedError } from '../../domain/errors/booking-already-started.error';
@@ -28,9 +29,10 @@ async function setup(now: Date = NOW) {
       now: CREATED_AT,
     }),
   );
-  const handler = new CancelBookingHandler(bookings, { now: () => now });
+  const unitOfWork = new RecordingUnitOfWork();
+  const handler = new CancelBookingHandler(unitOfWork, bookings, { now: () => now });
 
-  return { handler, bookings };
+  return { handler, bookings, unitOfWork };
 }
 
 function command(overrides: Partial<CancelBookingData> = {}): CancelBookingCommand {
@@ -43,8 +45,8 @@ function command(overrides: Partial<CancelBookingData> = {}): CancelBookingComma
 }
 
 describe('CancelBookingHandler', () => {
-  it('cancels the booking and saves it', async () => {
-    const { handler, bookings } = await setup();
+  it('cancels the booking and saves it, inside one transaction', async () => {
+    const { handler, bookings, unitOfWork } = await setup();
 
     await handler.execute(command());
 
@@ -52,6 +54,7 @@ describe('CancelBookingHandler', () => {
     expect(saved?.status).toBe('CANCELLED');
     expect(saved?.version).toBe(2);
     expect(saved?.updatedAt).toEqual(NOW);
+    expect(unitOfWork.runs).toBe(1);
   });
 
   it('rejects a booking that does not exist', async () => {

@@ -36,6 +36,7 @@ const config = {
       displayName: 'integration',
       testMatch: ['<rootDir>/test/integration/**/*.int-spec.ts'],
       globalSetup: '<rootDir>/test/integration/global-setup.ts',
+      setupFilesAfterEnv: ['<rootDir>/test/contract/assert-response-contract.ts'],
     },
   ],
   // Only production code counts: the specs, the test doubles under testing/, the
@@ -47,6 +48,7 @@ const config = {
     '!src/generated/**',
     '!src/main.ts',
     '!src/seed.ts',
+    '!src/openapi.ts',
   ],
   coverageDirectory: 'coverage',
   // Measured over the three suites together: the Prisma adapters and the controllers

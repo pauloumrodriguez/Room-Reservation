@@ -1,0 +1,185 @@
+import { readFileSync } from 'node:fs';
+
+import type { INestApplication } from '@nestjs/common';
+import type { OpenAPIObject } from '@nestjs/swagger';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/configure-app';
+import { buildOpenApiDocument } from '../src/shared/infrastructure/http/openapi/openapi-document';
+
+// Every route of the API with the error statuses that the tables of docs/03 give it.
+// A route added to a controller without being added here, or documented with other
+// statuses, fails this test.
+const ERRORS_BY_OPERATION: Readonly<Record<string, readonly number[]>> = {
+  'GET /health': [],
+
+  'POST /api/v1/auth/login': [400, 401, 429],
+  'POST /api/v1/auth/refresh': [400, 401],
+  'POST /api/v1/auth/logout': [400, 401],
+  'GET /api/v1/me': [401],
+  'POST /api/v1/companies': [400, 401, 403, 409],
+  'GET /api/v1/companies': [400, 401, 403],
+  'GET /api/v1/companies/{companyId}': [400, 401, 403, 404],
+  'DELETE /api/v1/companies/{companyId}': [400, 401, 403, 404],
+  'POST /api/v1/companies/{companyId}/users': [400, 401, 403, 404, 409],
+  'GET /api/v1/companies/{companyId}/users': [400, 401, 404],
+  'DELETE /api/v1/companies/{companyId}/users/{userId}': [400, 401, 403, 404, 422],
+
+  'POST /api/v1/rooms': [400, 401, 403, 409],
+  'GET /api/v1/rooms': [400, 401],
+  'GET /api/v1/rooms/{roomId}': [400, 401, 404],
+  'PATCH /api/v1/rooms/{roomId}': [400, 401, 403, 404, 409],
+  'POST /api/v1/rooms/{roomId}/deactivate': [400, 401, 403, 404, 409],
+  'POST /api/v1/rooms/{roomId}/activate': [400, 401, 403, 404],
+  'GET /api/v1/availability': [400, 401, 404],
+
+  'POST /api/v1/bookings': [400, 401, 403, 404, 409, 422],
+  'GET /api/v1/bookings': [400, 401, 403],
+  'GET /api/v1/bookings/{bookingId}': [400, 401, 403, 404],
+  'PATCH /api/v1/bookings/{bookingId}': [400, 401, 403, 404, 409, 412, 422, 428],
+  'POST /api/v1/bookings/{bookingId}/cancel': [400, 401, 403, 404, 409, 412, 428],
+};
+
+const PUBLIC_OPERATIONS = ['GET /health', 'POST /api/v1/auth/login', 'POST /api/v1/auth/refresh'];
+
+const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
+
+interface Operation {
+  key: string;
+  summary?: string;
+  security?: unknown[];
+  responses: Record<string, { content?: Record<string, { schema?: { $ref?: string } }> }>;
+}
+
+function operationsOf(document: OpenAPIObject): Operation[] {
+  return Object.entries(document.paths).flatMap(([path, item]) =>
+    HTTP_METHODS.flatMap((method) => {
+      const operation = item[method];
+
+      return operation === undefined
+        ? []
+        : [{ ...(operation as Omit<Operation, 'key'>), key: `${method.toUpperCase()} ${path}` }];
+    }),
+  );
+}
+
+function statusesOf(operation: Operation): number[] {
+  return Object.keys(operation.responses)
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
+describe('OpenAPI document', () => {
+  let app: INestApplication<App>;
+  let document: OpenAPIObject;
+  let operations: Operation[];
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      // The document comes from the routes alone: the database is never reached.
+      imports: [
+        AppModule.register({
+          port: 0,
+          databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
+          jwtSecret: 'a-secret-for-the-e2e-tests-only-32+',
+        }),
+      ],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+
+    document = buildOpenApiDocument(app);
+    operations = operationsOf(document);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('describes every route of the API and nothing else', () => {
+    expect(operations.map((operation) => operation.key).sort()).toEqual(
+      Object.keys(ERRORS_BY_OPERATION).sort(),
+    );
+  });
+
+  it.each(Object.entries(ERRORS_BY_OPERATION))(
+    '%s documents the errors of docs/03',
+    (key, errors) => {
+      const operation = operations.find((candidate) => candidate.key === key);
+
+      expect(
+        statusesOf(operation ?? { key, responses: {} }).filter((status) => status >= 400),
+      ).toEqual(errors);
+    },
+  );
+
+  it('gives every operation a summary and exactly one success response', () => {
+    const withoutSummary = operations.filter((operation) => (operation.summary ?? '') === '');
+    const withoutOneSuccess = operations.filter(
+      (operation) => statusesOf(operation).filter((status) => status < 300).length !== 1,
+    );
+
+    expect(withoutSummary.map((operation) => operation.key)).toEqual([]);
+    expect(withoutOneSuccess.map((operation) => operation.key)).toEqual([]);
+  });
+
+  it('describes every error as problem details', () => {
+    for (const operation of operations) {
+      for (const status of statusesOf(operation).filter((code) => code >= 400)) {
+        expect({
+          key: operation.key,
+          status,
+          schema:
+            operation.responses[String(status)]?.content?.['application/problem+json']?.schema,
+        }).toEqual({
+          key: operation.key,
+          status,
+          schema: { $ref: '#/components/schemas/ProblemDetails' },
+        });
+      }
+    }
+  });
+
+  it('asks for the access token on every route but the public ones', () => {
+    const open = operations
+      .filter((operation) => operation.security === undefined)
+      .map((operation) => operation.key);
+    const closed = operations.filter((operation) => operation.security !== undefined);
+
+    expect(open.sort()).toEqual([...PUBLIC_OPERATIONS].sort());
+
+    for (const operation of closed) {
+      expect({ key: operation.key, security: operation.security }).toEqual({
+        key: operation.key,
+        security: [{ bearer: [] }],
+      });
+    }
+  });
+
+  it('matches docs/openapi.json; after changing a route, run npm run openapi', () => {
+    const committed = JSON.parse(readFileSync('docs/openapi.json', 'utf8')) as unknown;
+
+    expect(committed).toEqual(JSON.parse(JSON.stringify(document)));
+  });
+
+  it('serves the document at /docs/openapi.json, without an access token', async () => {
+    const response = await request(app.getHttpServer()).get('/docs/openapi.json');
+
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toMatch(/^application\/json/);
+    expect(response.body).toEqual(JSON.parse(JSON.stringify(document)));
+  });
+
+  it('serves Swagger UI at /docs, without an access token', async () => {
+    const response = await request(app.getHttpServer()).get('/docs');
+
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toMatch(/^text\/html/);
+    expect(response.text).toContain('swagger-ui');
+  });
+});

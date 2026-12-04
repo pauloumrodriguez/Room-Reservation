@@ -13,6 +13,16 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
   IsBoolean,
   IsInt,
   IsOptional,
@@ -27,6 +37,8 @@ import {
 import { API_PREFIX } from '../../../../configure-app';
 import type { AuthenticatedUser } from '../../../../shared/infrastructure/http/authenticated-user';
 import { CurrentUser } from '../../../../shared/infrastructure/http/current-user.decorator';
+import { ApiProblems } from '../../../../shared/infrastructure/http/openapi/api-problems.decorator';
+import { LOCATION_HEADER } from '../../../../shared/infrastructure/http/openapi/response-headers';
 import { RequestValidationError } from '../../../../shared/infrastructure/http/request-validation.error';
 import { Roles } from '../../../../shared/infrastructure/http/roles.decorator';
 import { ToBoolean, ToInteger, Trim } from '../../../../shared/infrastructure/http/transforms';
@@ -44,16 +56,19 @@ import { GetRoomHandler } from '../../application/queries/get-room.handler';
 import { GetRoomQuery } from '../../application/queries/get-room.query';
 import { ListRoomsHandler } from '../../application/queries/list-rooms.handler';
 import { ListRoomsQuery } from '../../application/queries/list-rooms.query';
+import { RoomListResponse, RoomResponse } from './room.responses';
 
 const MAX_CAPACITY = 100;
 
 class CreateRoomBody {
+  @ApiProperty({ minLength: 2, maxLength: 60, example: 'Ipe Room' })
   @MaxLength(60)
   @MinLength(2)
   @IsString()
   @Trim()
   name!: string;
 
+  @ApiProperty({ type: 'integer', minimum: 1, maximum: MAX_CAPACITY, example: 8 })
   @Max(MAX_CAPACITY)
   @Min(1)
   @IsInt()
@@ -64,6 +79,7 @@ class CreateRoomBody {
 const isPresent = (_body: object, value: unknown): boolean => value !== undefined;
 
 class UpdateRoomBody {
+  @ApiPropertyOptional({ minLength: 2, maxLength: 60, example: 'Ipe Room' })
   @MaxLength(60)
   @MinLength(2)
   @IsString()
@@ -71,6 +87,7 @@ class UpdateRoomBody {
   @ValidateIf(isPresent)
   name?: string;
 
+  @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: MAX_CAPACITY, example: 8 })
   @Max(MAX_CAPACITY)
   @Min(1)
   @IsInt()
@@ -79,6 +96,7 @@ class UpdateRoomBody {
 }
 
 class ListRoomsParams {
+  @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: MAX_CAPACITY })
   @IsOptional()
   @Max(MAX_CAPACITY)
   @Min(1)
@@ -86,6 +104,7 @@ class ListRoomsParams {
   @ToInteger()
   minCapacity?: number;
 
+  @ApiPropertyOptional({ description: 'Only the building admin sees inactive rooms.' })
   @IsOptional()
   @IsBoolean()
   @ToBoolean()
@@ -95,6 +114,8 @@ class ListRoomsParams {
 // @Roles() decides which roles reach each route. Which rooms each role may see is a
 // rule of the domain, applied by the queries. The commands answer nothing but the
 // status: POST and PATCH read the room back through the same query as GET.
+@ApiTags('Rooms')
+@ApiBearerAuth('bearer')
 @Controller('rooms')
 export class RoomsController {
   constructor(
@@ -108,6 +129,9 @@ export class RoomsController {
 
   @Post()
   @Roles('BUILDING_ADMIN')
+  @ApiOperation({ summary: 'Register a meeting room' })
+  @ApiCreatedResponse({ type: RoomResponse, headers: LOCATION_HEADER })
+  @ApiProblems(400, 401, 403, 409)
   async create(
     @CurrentUser() actor: AuthenticatedUser,
     @Body() body: CreateRoomBody,
@@ -123,6 +147,9 @@ export class RoomsController {
   }
 
   @Get()
+  @ApiOperation({ summary: 'List the rooms, sorted by name' })
+  @ApiOkResponse({ type: RoomListResponse })
+  @ApiProblems(400, 401)
   async list(
     @CurrentUser() actor: AuthenticatedUser,
     @Query() query: ListRoomsParams,
@@ -139,6 +166,9 @@ export class RoomsController {
   }
 
   @Get(':roomId')
+  @ApiOperation({ summary: 'Read a room' })
+  @ApiOkResponse({ type: RoomResponse })
+  @ApiProblems(400, 401, 404)
   async get(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('roomId') roomId: string,
@@ -148,6 +178,9 @@ export class RoomsController {
 
   @Patch(':roomId')
   @Roles('BUILDING_ADMIN')
+  @ApiOperation({ summary: 'Rename a room or change its capacity' })
+  @ApiOkResponse({ type: RoomResponse })
+  @ApiProblems(400, 401, 403, 404, 409)
   async update(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('roomId') roomId: string,
@@ -169,6 +202,9 @@ export class RoomsController {
   @Post(':roomId/deactivate')
   @Roles('BUILDING_ADMIN')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Take a room out of use; it must have no future bookings' })
+  @ApiNoContentResponse({ description: 'The room is inactive, or already was.' })
+  @ApiProblems(400, 401, 403, 404, 409)
   async deactivate(@UuidParam('roomId') roomId: string): Promise<void> {
     await this.deactivateRoom.execute(new DeactivateRoomCommand({ roomId }));
   }
@@ -176,6 +212,9 @@ export class RoomsController {
   @Post(':roomId/activate')
   @Roles('BUILDING_ADMIN')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Put a room back in use' })
+  @ApiNoContentResponse({ description: 'The room is active, or already was.' })
+  @ApiProblems(400, 401, 403, 404)
   async activate(@UuidParam('roomId') roomId: string): Promise<void> {
     await this.activateRoom.execute(new ActivateRoomCommand({ roomId }));
   }

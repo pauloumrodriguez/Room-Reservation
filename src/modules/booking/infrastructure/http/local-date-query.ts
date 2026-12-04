@@ -17,7 +17,8 @@ export const IsLocalDate = (): PropertyDecorator =>
     name: 'isLocalDate',
     validator: {
       validate: (value: unknown) => isLocalDate(value),
-      defaultMessage: () => 'date must be a real date in the YYYY-MM-DD format',
+      defaultMessage: (args) =>
+        `${args?.property ?? 'date'} must be a real date in the YYYY-MM-DD format`,
     },
   });
 

@@ -2,6 +2,7 @@ import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { CreateBookingCommand } from '../../../src/modules/booking/application/commands/create-booking.command';
 import { CreateBookingHandler } from '../../../src/modules/booking/application/commands/create-booking.handler';
 import { PrismaBookingRepository } from '../../../src/modules/booking/infrastructure/prisma-booking.repository';
+import { PrismaIdempotencyKeys } from '../../../src/modules/booking/infrastructure/prisma-idempotency-keys';
 import { PrismaRoomReader } from '../../../src/modules/booking/infrastructure/prisma-room-reader';
 import { PrismaUserDirectory } from '../../../src/modules/booking/infrastructure/prisma-user-directory';
 import { DeactivateRoomCommand } from '../../../src/modules/room/application/commands/deactivate-room.command';
@@ -51,6 +52,7 @@ describe('Booking commands and room changes', () => {
       new PrismaBookingRepository(database),
       new PrismaRoomReader(database),
       new PrismaUserDirectory(database),
+      new PrismaIdempotencyKeys(database),
       clock,
       { generate: () => BOOKING_ID },
     );

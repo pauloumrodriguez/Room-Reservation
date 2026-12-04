@@ -4,7 +4,10 @@ import { RoomNotFoundError } from '../../../room/domain/errors/room-not-found.er
 import { Booking } from '../../domain/booking';
 import type { RoomSnapshot, UserSnapshot } from '../../domain/booking-snapshots';
 import { BookingConflictError } from '../../domain/errors/booking-conflict.error';
+import { IdempotencyKeyReusedError } from '../../domain/errors/idempotency-key-reused.error';
 import { InMemoryBookingRepository } from '../../infrastructure/in-memory-booking.repository';
+import { fingerprintOf } from '../booking-fingerprint';
+import type { IdempotencyKeys, KeyReservation, ReservedKey } from '../ports/idempotency-keys';
 import type { RoomReader } from '../ports/room-reader';
 import { CreateBookingCommand, type CreateBookingData } from './create-booking.command';
 import { CreateBookingHandler } from './create-booking.handler';
@@ -27,6 +30,30 @@ function command(overrides: Partial<CreateBookingData> = {}): CreateBookingComma
   });
 }
 
+// Holds each user's keys like the table does. Giving the key back when the creation
+// fails is the transaction's job, covered by the integration tests.
+class InMemoryIdempotencyKeys implements IdempotencyKeys {
+  readonly reservations: KeyReservation[] = [];
+  private readonly held = new Map<string, { fingerprint: string; bookingId: string }>();
+
+  reserve(reservation: KeyReservation): Promise<ReservedKey> {
+    this.reservations.push(reservation);
+    const id = `${reservation.userId}/${reservation.key}`;
+    const earlier = this.held.get(id);
+
+    if (earlier === undefined) {
+      this.held.set(id, { fingerprint: reservation.fingerprint, bookingId: reservation.bookingId });
+
+      return Promise.resolve({ bookingId: reservation.bookingId, sameRequest: true });
+    }
+
+    return Promise.resolve({
+      bookingId: earlier.bookingId,
+      sameRequest: earlier.fingerprint === reservation.fingerprint,
+    });
+  }
+}
+
 function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] } = {}) {
   const roomList = options.rooms ?? [activeRoom];
   const userList = options.users ?? [];
@@ -42,16 +69,19 @@ function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] } = {})
       return Promise.resolve(roomList.find((room) => room.id === roomId));
     },
   };
+  const idempotencyKeys = new InMemoryIdempotencyKeys();
+  let generated = 0;
   const handler = new CreateBookingHandler(
     unitOfWork,
     bookings,
     rooms,
     { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
+    idempotencyKeys,
     { now: () => NOW },
-    { generate: () => 'booking-1' },
+    { generate: () => `booking-${String((generated += 1))}` },
   );
 
-  return { handler, bookings, unitOfWork, locks };
+  return { handler, bookings, unitOfWork, locks, idempotencyKeys };
 }
 
 async function violationCodesOf(action: () => Promise<unknown>): Promise<string[]> {
@@ -147,5 +177,56 @@ describe('CreateBookingHandler', () => {
 
     await expect(handler.execute(command())).rejects.toBeInstanceOf(BookingConflictError);
     expect(await bookings.findById('booking-1')).toBeUndefined();
+  });
+
+  describe('with an idempotency key', () => {
+    it('reserves the key for 24 hours, for the booking this request creates', async () => {
+      const { handler, idempotencyKeys } = setup();
+
+      const bookingId = await handler.execute(command({ idempotencyKey: 'key-1' }));
+
+      expect(bookingId).toBe('booking-1');
+      expect(idempotencyKeys.reservations).toEqual([
+        {
+          userId: 'organizer-1',
+          companyId: 'company-1',
+          key: 'key-1',
+          fingerprint: fingerprintOf(command().data),
+          bookingId: 'booking-1',
+          now: NOW,
+          expiresAt: new Date('2026-12-01T12:00:00Z'),
+        },
+      ]);
+    });
+
+    it('answers a repeated request with the booking it already created', async () => {
+      const { handler, bookings, locks } = setup();
+      await handler.execute(command({ idempotencyKey: 'key-1' }));
+
+      const repeated = await handler.execute(command({ idempotencyKey: 'key-1' }));
+
+      expect(repeated).toBe('booking-1');
+      expect(await bookings.findById('booking-2')).toBeUndefined();
+      expect(locks).toEqual(['room-1']);
+    });
+
+    it('refuses a key already used for another booking, before anything else', async () => {
+      const { handler, bookings, locks } = setup();
+      await handler.execute(command({ idempotencyKey: 'key-1' }));
+
+      await expect(
+        handler.execute(command({ idempotencyKey: 'key-1', title: 'Retro' })),
+      ).rejects.toBeInstanceOf(IdempotencyKeyReusedError);
+      expect(await bookings.findById('booking-2')).toBeUndefined();
+      expect(locks).toEqual(['room-1']);
+    });
+
+    it('reserves nothing when the request comes without a key', async () => {
+      const { handler, idempotencyKeys } = setup();
+
+      await handler.execute(command());
+
+      expect(idempotencyKeys.reservations).toEqual([]);
+    });
   });
 });

@@ -5,7 +5,12 @@ import { ForbiddenActionError } from './errors/forbidden-action.error';
 import { canManage } from './user-management';
 
 // The roles a user of a company can have. The BUILDING_ADMIN belongs to no company.
-export type CompanyUserRole = Exclude<UserRole, 'BUILDING_ADMIN'>;
+export const COMPANY_USER_ROLES = [
+  'COMPANY_ADMIN',
+  'EMPLOYEE',
+] as const satisfies readonly UserRole[];
+
+export type CompanyUserRole = (typeof COMPANY_USER_ROLES)[number];
 
 export interface CreateUserInput {
   id: string;

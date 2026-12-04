@@ -6,11 +6,13 @@ import type { App } from 'supertest/types';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/configure-app';
 import type { Actor } from '../../src/shared/domain/actor';
+import { recordResponsesAgainstContract } from '../contract/record-responses';
 import { testDatabaseUrl } from './test-database-url';
 
 const JWT_SECRET = 'a-secret-for-the-integration-tests-only';
 
-// The whole API, as main.ts builds it, against the test database.
+// The whole API, as main.ts builds it, against the test database. Every response is
+// also checked against the OpenAPI document (test/contract).
 export async function startApp(): Promise<INestApplication<App>> {
   const moduleRef = await Test.createTestingModule({
     imports: [
@@ -21,6 +23,7 @@ export async function startApp(): Promise<INestApplication<App>> {
   const app = moduleRef.createNestApplication<INestApplication<App>>();
   app.useLogger(false);
   configureApp(app);
+  recordResponsesAgainstContract(app);
   await app.init();
 
   return app;

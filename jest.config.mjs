@@ -36,10 +36,26 @@ const config = {
       displayName: 'integration',
       testMatch: ['<rootDir>/test/integration/**/*.int-spec.ts'],
       globalSetup: '<rootDir>/test/integration/global-setup.ts',
+      setupFilesAfterEnv: ['<rootDir>/test/contract/assert-response-contract.ts'],
     },
   ],
-  collectCoverageFrom: ['src/**/*.ts', '!src/main.ts', '!src/generated/**'],
+  // Only production code counts: the specs, the test doubles under testing/, the
+  // generated Prisma Client and the entry points that only wire things together.
+  collectCoverageFrom: [
+    'src/**/*.ts',
+    '!src/**/*.spec.ts',
+    '!src/**/testing/**',
+    '!src/generated/**',
+    '!src/main.ts',
+    '!src/seed.ts',
+    '!src/openapi.ts',
+  ],
   coverageDirectory: 'coverage',
+  // Measured over the three suites together: the Prisma adapters and the controllers
+  // are covered by the integration tests, not by the unit tests.
+  coverageThreshold: {
+    global: { lines: 95, branches: 85, functions: 95, statements: 95 },
+  },
 };
 
 export default config;

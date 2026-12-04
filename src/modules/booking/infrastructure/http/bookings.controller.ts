@@ -14,6 +14,16 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiHeader,
+  ApiOkResponse,
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
@@ -39,6 +49,12 @@ import {
   expectedVersionFrom,
 } from '../../../../shared/infrastructure/http/entity-tag';
 import { IsInstant, ToInstant } from '../../../../shared/infrastructure/http/instant';
+import { ApiPageResponse } from '../../../../shared/infrastructure/http/openapi/api-page-response.decorator';
+import { ApiProblems } from '../../../../shared/infrastructure/http/openapi/api-problems.decorator';
+import {
+  ETAG_HEADER,
+  LOCATION_HEADER,
+} from '../../../../shared/infrastructure/http/openapi/response-headers';
 import {
   type FieldError,
   RequestValidationError,
@@ -60,6 +76,7 @@ import { GetCompanyBookingsQuery } from '../../application/queries/get-company-b
 import type { BookingStatus } from '../../domain/booking';
 import type { OrganizerSnapshot } from '../../domain/booking-snapshots';
 import type { LocalDate } from '../../domain/building-time';
+import { BookingResponse } from './booking.responses';
 import { IsLocalDate, ToLocalDate } from './local-date-query';
 
 // A booking never has more people than the largest room (100). Longer lists are
@@ -69,28 +86,46 @@ const MAX_GUESTS = 100;
 const MAX_PERIOD_DAYS = 31;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const IF_MATCH = ApiHeader({
+  name: 'If-Match',
+  required: true,
+  description: 'The ETag of the booking as last read, such as "3".',
+});
+
 class CreateBookingBody {
+  @ApiProperty({ format: 'uuid' })
   @IsUUID()
   roomId!: string;
 
   // 3 to 100 characters after the trim is a rule of the domain: INVALID_BOOKING_TITLE.
+  @ApiProperty({ description: '3 to 100 characters after trim.', example: 'Sprint planning' })
   @IsString()
   title!: string;
 
+  @ApiProperty({ type: 'string', format: 'date-time', example: '2026-12-01T11:00:00-03:00' })
   @IsInstant()
   @ToInstant()
   startTime!: Date;
 
+  @ApiProperty({ type: 'string', format: 'date-time', example: '2026-12-01T12:30:00-03:00' })
   @IsInstant()
   @ToInstant()
   endTime!: Date;
 
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    maxItems: MAX_GUESTS,
+    default: [],
+    description: 'Coworkers of the same company. The organizer is the caller.',
+  })
   @IsOptional()
   @IsUUID('all', { each: true })
   @ArrayMaxSize(MAX_GUESTS)
   @IsArray()
   guestIds?: string[];
 
+  @ApiPropertyOptional({ default: false })
   @IsOptional()
   @IsBoolean()
   allowGuestsToEdit?: boolean;
@@ -100,52 +135,87 @@ class CreateBookingBody {
 const isPresent = (_body: object, value: unknown): boolean => value !== undefined;
 
 class UpdateBookingBody {
+  @ApiPropertyOptional({ format: 'uuid' })
   @IsUUID()
   @ValidateIf(isPresent)
   roomId?: string;
 
+  @ApiPropertyOptional({ description: '3 to 100 characters after trim.' })
   @IsString()
   @ValidateIf(isPresent)
   title?: string;
 
+  @ApiPropertyOptional({
+    ...{ type: 'string', format: 'date-time', example: '2026-12-01T15:00:00-03:00' },
+    description: 'Sent together with endTime.',
+  })
   @IsInstant()
   @ToInstant()
   @ValidateIf(isPresent)
   startTime?: Date;
 
+  @ApiPropertyOptional({
+    ...{ type: 'string', format: 'date-time', example: '2026-12-01T16:00:00-03:00' },
+    description: 'Sent together with startTime.',
+  })
   @IsInstant()
   @ToInstant()
   @ValidateIf(isPresent)
   endTime?: Date;
 
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    maxItems: MAX_GUESTS,
+    description: 'Replaces the whole list.',
+  })
   @IsUUID('all', { each: true })
   @ArrayMaxSize(MAX_GUESTS)
   @IsArray()
   @ValidateIf(isPresent)
   guestIds?: string[];
 
+  @ApiPropertyOptional({ description: 'Only the organizer and the company admin may change it.' })
   @IsBoolean()
   @ValidateIf(isPresent)
   allowGuestsToEdit?: boolean;
 }
 
 class ListBookingsParams extends PageQuery {
+  @ApiProperty({
+    type: 'string',
+    format: 'date',
+    description: 'First day, in the building time zone.',
+    example: '2026-12-01',
+  })
   @IsLocalDate()
   @ToLocalDate()
   from!: LocalDate;
 
+  @ApiProperty({
+    type: 'string',
+    format: 'date',
+    description: `Last day, included. At most ${String(MAX_PERIOD_DAYS)} days after from.`,
+    example: '2026-12-31',
+  })
   @IsLocalDate()
   @ToLocalDate()
   to!: LocalDate;
 
+  @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()
   @IsUUID()
   roomId?: string;
 
+  @ApiPropertyOptional({
+    enum: ['me'],
+    description: 'Only the bookings the caller organizes or is a guest of.',
+  })
   @IsOptional()
   @IsIn(['me'])
   participant?: 'me';
 
+  @ApiPropertyOptional({ enum: ['CONFIRMED', 'CANCELLED', 'ALL'], default: 'CONFIRMED' })
   @IsOptional()
   @IsIn(['CONFIRMED', 'CANCELLED', 'ALL'])
   status?: BookingStatus | 'ALL';
@@ -155,6 +225,8 @@ class ListBookingsParams extends PageQuery {
 // given booking depends on the booking, so the aggregate decides it, not the guard.
 // The commands answer nothing but an id or nothing at all: every route reads the
 // booking back through GetBookingQuery, and its version goes out as the ETag.
+@ApiTags('Bookings')
+@ApiBearerAuth('bearer')
 @Controller('bookings')
 @Roles('COMPANY_ADMIN', 'EMPLOYEE')
 export class BookingsController {
@@ -168,6 +240,15 @@ export class BookingsController {
   ) {}
 
   @Post()
+  @ApiOperation({ summary: 'Book a room; the caller is the organizer' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    schema: { type: 'string', format: 'uuid' },
+    description: 'Repeating the key with the same booking within 24 h answers that booking again.',
+  })
+  @ApiCreatedResponse({ type: BookingResponse, headers: { ...LOCATION_HEADER, ...ETAG_HEADER } })
+  @ApiProblems(400, 401, 403, 404, 409, 422)
   async create(
     @CurrentUser() actor: AuthenticatedUser,
     @Body() body: CreateBookingBody,
@@ -201,6 +282,9 @@ export class BookingsController {
   }
 
   @Get()
+  @ApiOperation({ summary: 'List the bookings of the caller company, by start time' })
+  @ApiPageResponse(BookingResponse)
+  @ApiProblems(400, 401, 403)
   async list(
     @CurrentUser() actor: AuthenticatedUser,
     @Query() query: ListBookingsParams,
@@ -223,6 +307,9 @@ export class BookingsController {
   }
 
   @Get(':bookingId')
+  @ApiOperation({ summary: 'Read a booking of the caller company' })
+  @ApiOkResponse({ type: BookingResponse, headers: ETAG_HEADER })
+  @ApiProblems(400, 401, 403, 404)
   async get(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('bookingId') bookingId: string,
@@ -232,6 +319,10 @@ export class BookingsController {
   }
 
   @Patch(':bookingId')
+  @ApiOperation({ summary: 'Change a booking; send only the fields that change' })
+  @IF_MATCH
+  @ApiOkResponse({ type: BookingResponse, headers: ETAG_HEADER })
+  @ApiProblems(400, 401, 403, 404, 409, 412, 422, 428)
   async update(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('bookingId') bookingId: string,
@@ -265,6 +356,10 @@ export class BookingsController {
 
   @Post(':bookingId/cancel')
   @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Cancel a booking; it stays, with status CANCELLED' })
+  @IF_MATCH
+  @ApiOkResponse({ type: BookingResponse, headers: ETAG_HEADER })
+  @ApiProblems(400, 401, 403, 404, 409, 412, 428)
   async cancel(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('bookingId') bookingId: string,

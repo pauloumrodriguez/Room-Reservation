@@ -1,3 +1,4 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsInt, IsOptional, Max, Min, ValidateBy } from 'class-validator';
 
 import type { Page, PageRequest } from '../../application/pagination';
@@ -23,12 +24,19 @@ const IsCursor = (): PropertyDecorator =>
 
 // ?limit= and ?cursor= of every list route. Query DTOs extend it with their filters.
 export class PageQuery {
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 1,
+    maximum: MAX_PAGE_LIMIT,
+    default: DEFAULT_PAGE_LIMIT,
+  })
   @Max(MAX_PAGE_LIMIT)
   @Min(1)
   @IsInt()
   @ToInteger()
   limit: number = DEFAULT_PAGE_LIMIT;
 
+  @ApiPropertyOptional({ description: 'The nextCursor of the previous page.' })
   @IsOptional()
   @IsCursor()
   cursor?: string;

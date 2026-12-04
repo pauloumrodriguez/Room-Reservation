@@ -55,14 +55,11 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
-      - name: Unit tests
-        run: npm test -- --passWithNoTests
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
 
-      - name: Integration tests
-        run: npm run test:int
-
-      - name: End-to-end tests
-        run: npm run test:e2e
+      - name: Tests with coverage
+        run: npm run test:cov
 
       - name: Build
         run: npm run build

@@ -38,5 +38,7 @@ export const STATUS_BY_ERROR_CODE: Readonly<Record<string, number>> = {
   CANNOT_DEACTIVATE_SELF: 422,
   IDEMPOTENCY_KEY_REUSED: 422,
 
+  IF_MATCH_REQUIRED: 428,
+
   TOO_MANY_ATTEMPTS: 429,
 };

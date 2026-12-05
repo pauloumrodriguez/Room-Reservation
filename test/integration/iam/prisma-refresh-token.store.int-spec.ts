@@ -7,6 +7,7 @@ import { TenantContext } from '../../../src/shared/infrastructure/database/tenan
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_GUEST_ID, ACME_ORGANIZER_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
 import { clearDatabase, connect } from '../test-database';
+import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const FAMILY_ID = '40000000-0000-4000-8000-000000000001';
 const OTHER_FAMILY_ID = '40000000-0000-4000-8000-000000000002';
@@ -148,6 +149,61 @@ describe('PrismaRefreshTokenStore', () => {
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({
         revokedAt: EARLIER,
       });
+    });
+  });
+
+  describe('a family', () => {
+    const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
+
+    it('revokes a token rotated into the family while the revocation waited', async () => {
+      const current = newToken(1);
+      const next = newToken(2);
+      await store.save(current);
+
+      // Holds back the insert of the next token: an open transaction already inserted a
+      // row with the same hash, so the unique index makes the rotation wait for it.
+      const blockerDone = gate();
+      let blocking = false;
+      const blocker = prisma
+        .$transaction(async (tx) => {
+          await tx.refreshToken.create({
+            data: {
+              id: newToken(9).id,
+              userId: ACME_GUEST_ID,
+              familyId: OTHER_FAMILY_ID,
+              tokenHash: hashOf(next.token),
+              expiresAt: EXPIRES_AT,
+            },
+          });
+          blocking = true;
+          await blockerDone.opened;
+          throw new Error('Rolled back on purpose.');
+        })
+        .catch(() => undefined);
+      await waitUntil(() => blocking);
+
+      const rotation = store.rotate(current.id, next, NOW);
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+
+      // A copy of the current token comes back at this moment: the whole family goes.
+      const revocation = store.revokeFamily(FAMILY_ID, NOW);
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 2);
+
+      blockerDone.open();
+      await blocker;
+      await expect(rotation).resolves.toBe(true);
+      await revocation;
+
+      await expect(
+        prisma.refreshToken.findMany({
+          where: { familyId: FAMILY_ID },
+          select: { id: true, revokedAt: true },
+          orderBy: { id: 'asc' },
+        }),
+      ).resolves.toEqual([
+        { id: current.id, revokedAt: NOW },
+        { id: next.id, revokedAt: NOW },
+      ]);
     });
   });
 

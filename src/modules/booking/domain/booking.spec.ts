@@ -6,6 +6,7 @@ import { BookingAlreadyCancelledError } from './errors/booking-already-cancelled
 import { BookingAlreadyStartedError } from './errors/booking-already-started.error';
 import { BookingCancelForbiddenError } from './errors/booking-cancel-forbidden.error';
 import { BookingEditForbiddenError } from './errors/booking-edit-forbidden.error';
+import { BookingCreateForbiddenError } from './errors/booking-create-forbidden.error';
 import { ConcurrentModificationError } from './errors/concurrent-modification.error';
 import { GuestCannotChangeFieldError } from './errors/guest-cannot-change-field.error';
 
@@ -14,7 +15,7 @@ const NOW = new Date('2026-11-30T12:00:00Z');
 function validInput(overrides: Partial<CreateBookingInput> = {}): CreateBookingInput {
   return {
     id: 'booking-1',
-    organizer: { id: 'organizer-1', companyId: 'company-1' },
+    actor: { id: 'organizer-1', companyId: 'company-1', role: 'EMPLOYEE' },
     room: { id: 'room-1', capacity: 10, isActive: true },
     title: 'Sprint planning',
     // 11:00 to 12:00 in Sao Paulo
@@ -22,7 +23,6 @@ function validInput(overrides: Partial<CreateBookingInput> = {}): CreateBookingI
     endTime: new Date('2026-12-01T15:00:00Z'),
     guestIds: [],
     guestCandidates: [],
-    allowGuestsToEdit: false,
     now: NOW,
     ...overrides,
   };
@@ -82,6 +82,48 @@ describe('Booking.create', () => {
     expect(booking.version).toBe(1);
     expect(booking.createdAt).toEqual(NOW);
     expect(booking.updatedAt).toEqual(NOW);
+  });
+
+  // docs/01, general authorship rules.
+  describe('authorship', () => {
+    it('makes whoever creates the booking its organizer', () => {
+      const booking = Booking.create(
+        validInput({ actor: { id: 'admin-1', companyId: 'company-1', role: 'COMPANY_ADMIN' } }),
+      );
+
+      expect(booking.organizerId).toBe('admin-1');
+      expect(booking.companyId).toBe('company-1');
+    });
+
+    it('refuses the building admin, who cannot book', () => {
+      expect(() => Booking.create(validInput({ actor: buildingAdmin }))).toThrow(
+        BookingCreateForbiddenError,
+      );
+    });
+
+    it('refuses the building admin even with a company, by the role alone', () => {
+      const withCompany: BookingActor = { ...buildingAdmin, companyId: 'company-1' };
+
+      expect(() => Booking.create(validInput({ actor: withCompany }))).toThrow(
+        BookingCreateForbiddenError,
+      );
+    });
+
+    it('refuses an actor with no company, whatever the role says', () => {
+      expect(() =>
+        Booking.create(validInput({ actor: { id: 'x', companyId: null, role: 'EMPLOYEE' } })),
+      ).toThrow(BookingCreateForbiddenError);
+    });
+
+    it('does not let guests edit unless the organizer says so', () => {
+      expect(Booking.create(validInput()).allowGuestsToEdit).toBe(false);
+      expect(Booking.create(validInput({ allowGuestsToEdit: true })).allowGuestsToEdit).toBe(true);
+    });
+
+    it('names the organizer of an actor before anything is checked', () => {
+      expect(Booking.organizerOf(organizer)).toEqual({ id: 'organizer-1', companyId: 'company-1' });
+      expect(() => Booking.organizerOf(buildingAdmin)).toThrow(BookingCreateForbiddenError);
+    });
   });
 
   describe('room', () => {
@@ -766,6 +808,45 @@ describe('Booking state', () => {
     expect(booking.toState()).toEqual(state);
     expect(booking.title.value).toBe('Old retrospective');
     expect(booking.slot.startTime).toEqual(state.startTime);
+  });
+
+  // The guest list is an array, which anyone holding it could change: the booking
+  // keeps its own copy and hands out a frozen one.
+  it('keeps its own copy of the guest list', () => {
+    const guestIds = ['guest-1'];
+    const booking = Booking.create(
+      validInput({ guestIds, guestCandidates: [guest('guest-1'), guest('guest-2')] }),
+    );
+
+    guestIds.push('guest-2');
+
+    expect(booking.guestIds).toEqual(['guest-1']);
+    expect(Object.isFrozen(booking.guestIds)).toBe(true);
+    expect(Object.isFrozen(booking.toState().guestIds)).toBe(true);
+  });
+
+  it('copies the guest list it is restored from', () => {
+    const guestIds = ['guest-9'];
+    const booking = Booking.restore({
+      id: 'booking-9',
+      roomId: 'room-3',
+      organizerId: 'organizer-9',
+      companyId: 'company-9',
+      title: 'Retrospective',
+      startTime: new Date('2026-12-01T14:00:00Z'),
+      endTime: new Date('2026-12-01T15:00:00Z'),
+      guestIds,
+      allowGuestsToEdit: false,
+      status: 'CONFIRMED',
+      version: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+
+    guestIds.push('intruder');
+
+    expect(booking.guestIds).toEqual(['guest-9']);
+    expect(Object.isFrozen(booking.guestIds)).toBe(true);
   });
 });
 

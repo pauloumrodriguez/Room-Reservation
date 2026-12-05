@@ -36,7 +36,7 @@ export class UpdateBookingHandler {
       }
 
       const guestCandidates =
-        changes.guestIds === undefined ? [] : await this.users.findByIds(changes.guestIds);
+        changes.guestIds === undefined ? [] : await this.users.lockForBooking(changes.guestIds);
 
       booking.edit({
         actor,

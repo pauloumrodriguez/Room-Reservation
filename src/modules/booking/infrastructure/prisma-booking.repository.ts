@@ -1,7 +1,8 @@
-import type { Prisma } from '../../../generated/prisma/client';
+import { Prisma } from '../../../generated/prisma/client';
 import {
   EXCLUSION_VIOLATION,
   postgresErrorCode,
+  violatedCheckConstraint,
 } from '../../../shared/infrastructure/database/postgres-error-code';
 import type {
   TenantDatabase,
@@ -11,7 +12,21 @@ import { Booking, type BookingState } from '../domain/booking';
 import type { BookingRepository } from '../domain/booking.repository';
 import { BookingConflictError } from '../domain/errors/booking-conflict.error';
 import { ConcurrentModificationError } from '../domain/errors/concurrent-modification.error';
+import { BookingTooShortError } from '../domain/errors/booking-too-short.error';
+import { InvalidBookingTitleError } from '../domain/errors/invalid-booking-title.error';
+import { InvalidTimeGranularityError } from '../domain/errors/invalid-time-granularity.error';
 import type { TimeSlot } from '../domain/time-slot';
+
+// The CHECK constraints keep the same rules as BookingTitle and TimeSlot, which counts an
+// end before the start as too short. One of them failing means a booking skipped the
+// domain: it answers as the rule it breaks, not as a 500.
+const ERROR_BY_CHECK: Readonly<Record<string, () => Error>> = {
+  bookings_title_ck: () => new InvalidBookingTitleError(),
+  bookings_time_order_ck: () => new BookingTooShortError(),
+  bookings_min_duration_ck: () => new BookingTooShortError(),
+  bookings_grid_ck: () => new InvalidTimeGranularityError(),
+};
+const CHECKS = Object.keys(ERROR_BY_CHECK);
 
 export class PrismaBookingRepository implements BookingRepository {
   constructor(private readonly database: TenantDatabase) {}
@@ -31,6 +46,12 @@ export class PrismaBookingRepository implements BookingRepository {
         throw new BookingConflictError();
       }
 
+      const check = ERROR_BY_CHECK[violatedCheckConstraint(error, CHECKS) ?? ''];
+
+      if (check !== undefined) {
+        throw check();
+      }
+
       throw error;
     }
   }
@@ -44,26 +65,41 @@ export class PrismaBookingRepository implements BookingRepository {
   }
 
   async findUpcomingOfCompany(companyId: string, now: Date): Promise<Booking[]> {
-    return await this.findUpcoming({ companyId }, now);
+    return await this.lockUpcoming(Prisma.sql`b.company_id = ${companyId}::uuid`, now);
   }
 
   async findUpcomingInvolving(userId: string, now: Date): Promise<Booking[]> {
-    return await this.findUpcoming(
-      { OR: [{ organizerId: userId }, { guests: { some: { userId } } }] },
+    return await this.lockUpcoming(
+      Prisma.sql`(b.organizer_id = ${userId}::uuid
+        OR EXISTS (SELECT 1 FROM booking_guests g
+                   WHERE g.booking_id = b.id AND g.user_id = ${userId}::uuid))`,
       now,
     );
   }
 
-  private async findUpcoming(where: Prisma.BookingWhereInput, now: Date): Promise<Booking[]> {
-    const rows = await this.database.transaction((tx) =>
-      tx.booking.findMany({
-        where: { ...where, status: 'CONFIRMED', startTime: { gt: now } },
+  // A cascade changes every booking it finds, so it locks them FOR UPDATE first, in id
+  // order. An edit in progress commits before the lock is granted, and READ COMMITTED
+  // then reads the row it left; an edit that comes later waits and then finds a new
+  // version. Either way the cascade never saves over a version it did not see.
+  private async lockUpcoming(involving: Prisma.Sql, now: Date): Promise<Booking[]> {
+    return await this.database.transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT b.id
+        FROM bookings b
+        WHERE ${involving}
+          AND b.status = 'CONFIRMED'
+          AND b.start_time > ${now}::timestamptz
+        ORDER BY b.id
+        FOR UPDATE`;
+
+      const rows = await tx.booking.findMany({
+        where: { id: { in: locked.map(({ id }) => id) } },
         include: WITH_GUESTS,
         orderBy: { startTime: 'asc' },
-      }),
-    );
+      });
 
-    return rows.map(restore);
+      return rows.map(restore);
+    });
   }
 
   // room_has_conflict() looks at every company's bookings but only answers true or false.

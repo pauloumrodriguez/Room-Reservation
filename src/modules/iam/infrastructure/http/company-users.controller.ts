@@ -71,10 +71,8 @@ class CreateUserBody {
   @IsEmail()
   email!: string;
 
-  // The ceiling keeps someone from making the server hash a huge text on purpose.
+  // 12 to 128 characters is a rule of the domain (INVALID_PASSWORD): 422, not 400.
   @ApiProperty({ minLength: 12, maxLength: 128, example: 'Initial-Passw0rd' })
-  @MaxLength(128)
-  @MinLength(12)
   @IsString()
   password!: string;
 
@@ -118,7 +116,7 @@ export class CompanyUsersController {
   @Roles('BUILDING_ADMIN', 'COMPANY_ADMIN')
   @ApiOperation({ summary: 'Create a user of a company; a company admin only creates employees' })
   @ApiCreatedResponse({ type: UserResponse, headers: LOCATION_HEADER })
-  @ApiProblems(400, 401, 403, 404, 409)
+  @ApiProblems(400, 401, 403, 404, 409, 422)
   async create(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('companyId') companyId: string,

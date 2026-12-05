@@ -15,88 +15,96 @@ describe('InMemoryLoginAttemptLimiter', () => {
     limiter = new InMemoryLoginAttemptLimiter();
   });
 
-  const fail = async (attempt: LoginAttempt, times: number, at: Date): Promise<void> => {
+  // Attempts that get through and then fail: nothing else happens to them.
+  const attempt = async (who: LoginAttempt, times: number, at: Date): Promise<void> => {
     for (let count = 0; count < times; count += 1) {
-      await limiter.recordFailure(attempt, at);
+      await expect(limiter.tryAcquire(who, at)).resolves.toBe(0);
+    }
+  };
+
+  const fromOtherEmails = async (ip: string, times: number, at: Date): Promise<void> => {
+    for (let index = 0; index < times; index += 1) {
+      await attempt({ email: `user${String(index)}@acme.com`, ip }, 1, at);
     }
   };
 
   it('lets anyone try at first', async () => {
-    await expect(limiter.secondsToWait(ANA, minutes(0))).resolves.toBe(0);
+    await expect(limiter.tryAcquire(ANA, minutes(0))).resolves.toBe(0);
   });
 
-  it('still lets an email try after 4 failures', async () => {
-    await fail(ANA, 4, minutes(0));
+  it('counts each attempt it lets through, before its password is checked', async () => {
+    await attempt(ANA, 5, minutes(0));
 
-    await expect(limiter.secondsToWait(ANA, minutes(1))).resolves.toBe(0);
+    await expect(limiter.tryAcquire(ANA, minutes(0))).resolves.toBe(15 * 60);
   });
 
-  it('blocks an email after 5 failures in 15 minutes and says how long to wait', async () => {
-    await fail(ANA, 1, minutes(0));
-    await fail(ANA, 4, minutes(4));
+  it('blocks an email after 5 attempts in 15 minutes and says how long to wait', async () => {
+    await attempt(ANA, 1, minutes(0));
+    await attempt(ANA, 4, minutes(4));
 
-    await expect(limiter.secondsToWait(ANA, minutes(5))).resolves.toBe(10 * 60);
+    await expect(limiter.tryAcquire(ANA, minutes(5))).resolves.toBe(10 * 60);
   });
 
-  it('lets the email try again as soon as the oldest failure is 15 minutes old', async () => {
-    await fail(ANA, 1, minutes(0));
-    await fail(ANA, 4, minutes(4));
+  it('lets the email try again as soon as the oldest attempt is 15 minutes old', async () => {
+    await attempt(ANA, 1, minutes(0));
+    await attempt(ANA, 4, minutes(4));
 
-    await expect(limiter.secondsToWait(ANA, minutes(15))).resolves.toBe(0);
-    await expect(limiter.secondsToWait(ANA, minutes(14.5))).resolves.toBe(30);
+    await expect(limiter.tryAcquire(ANA, minutes(14.5))).resolves.toBe(30);
+    await expect(limiter.tryAcquire(ANA, minutes(15))).resolves.toBe(0);
+  });
+
+  it('does not count an attempt it refuses', async () => {
+    await attempt(ANA, 5, minutes(0));
+    for (let count = 0; count < 3; count += 1) {
+      await limiter.tryAcquire(ANA, minutes(10));
+    }
+
+    await expect(limiter.tryAcquire(ANA, minutes(15))).resolves.toBe(0);
   });
 
   it('counts each email on its own', async () => {
-    await fail(ANA, 5, minutes(0));
+    await attempt(ANA, 5, minutes(0));
 
-    await expect(limiter.secondsToWait(BRUNO_ELSEWHERE, minutes(1))).resolves.toBe(0);
+    await expect(limiter.tryAcquire(BRUNO_ELSEWHERE, minutes(1))).resolves.toBe(0);
   });
 
-  it('blocks an IP after 20 failures, whatever the emails', async () => {
-    for (let index = 0; index < 20; index += 1) {
-      await limiter.recordFailure(
-        { email: `user${String(index)}@acme.com`, ip: ANA.ip },
-        minutes(0),
-      );
-    }
+  it('blocks an IP after 20 attempts, whatever the emails', async () => {
+    await fromOtherEmails(ANA.ip, 20, minutes(0));
 
-    await expect(limiter.secondsToWait(BRUNO_SAME_IP, minutes(1))).resolves.toBe(14 * 60);
-    await expect(limiter.secondsToWait(BRUNO_ELSEWHERE, minutes(1))).resolves.toBe(0);
+    await expect(limiter.tryAcquire(BRUNO_SAME_IP, minutes(1))).resolves.toBe(14 * 60);
+    await expect(limiter.tryAcquire(BRUNO_ELSEWHERE, minutes(1))).resolves.toBe(0);
   });
 
-  it('clears the failures of an email after a successful login, but not of its IP', async () => {
-    await fail(ANA, 4, minutes(0));
-    await limiter.recordSuccess(ANA);
-    await fail(ANA, 4, minutes(1));
+  it('forgets the email after a success and gives its IP that attempt back', async () => {
+    await attempt(ANA, 4, minutes(0));
+    await attempt(ANA, 1, minutes(1));
+    await limiter.recordSuccess(ANA, minutes(1));
 
-    await expect(limiter.secondsToWait(ANA, minutes(2))).resolves.toBe(0);
+    // The email starts over: 5 more attempts get through.
+    await attempt(ANA, 5, minutes(2));
 
-    for (let index = 0; index < 12; index += 1) {
-      await limiter.recordFailure(
-        { email: `user${String(index)}@acme.com`, ip: ANA.ip },
-        minutes(2),
-      );
-    }
-
-    // 4 + 4 + 12 failures from the IP: the success did not reset its count.
-    await expect(limiter.secondsToWait(BRUNO_SAME_IP, minutes(3))).resolves.toBe(12 * 60);
+    // The IP keeps the 9 failures, not the success: after 10 more, it still has room
+    // for one attempt, the 20th.
+    await fromOtherEmails(ANA.ip, 10, minutes(3));
+    await expect(limiter.tryAcquire(BRUNO_SAME_IP, minutes(4))).resolves.toBe(0);
+    await expect(limiter.tryAcquire(BRUNO_SAME_IP, minutes(4))).resolves.toBe(11 * 60);
   });
 
-  it('drops the emails and IPs whose failures all left the window', async () => {
-    await fail(ANA, 1, minutes(0));
-    await fail(BRUNO_ELSEWHERE, 1, minutes(1));
+  it('drops the emails and IPs whose attempts all left the window', async () => {
+    await attempt(ANA, 1, minutes(0));
+    await attempt(BRUNO_ELSEWHERE, 1, minutes(1));
 
     expect(limiter.trackedKeys).toBe(4);
 
-    await fail(BRUNO_ELSEWHERE, 1, minutes(16));
+    await attempt(BRUNO_ELSEWHERE, 1, minutes(16));
 
     expect(limiter.trackedKeys).toBe(2);
   });
 
-  it('forgets failures older than 15 minutes', async () => {
-    await fail(ANA, 4, minutes(0));
-    await fail(ANA, 4, minutes(16));
+  it('forgets attempts older than 15 minutes', async () => {
+    await attempt(ANA, 4, minutes(0));
+    await attempt(ANA, 4, minutes(16));
 
-    await expect(limiter.secondsToWait(ANA, minutes(17))).resolves.toBe(0);
+    await expect(limiter.tryAcquire(ANA, minutes(17))).resolves.toBe(0);
   });
 });

@@ -28,7 +28,7 @@ function guest(id: string): UserSnapshot {
 function seed(id: string, companyId: string, room: RoomSnapshot, start: string, end: string) {
   return Booking.create({
     id,
-    organizer: { id: `organizer-of-${id}`, companyId },
+    actor: { id: `organizer-of-${id}`, companyId, role: 'EMPLOYEE' },
     room,
     title: 'Sprint planning',
     startTime: new Date(`2026-12-01T${start}:00Z`),
@@ -49,7 +49,7 @@ async function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] }
   await bookings.save(
     Booking.create({
       id: 'booking-1',
-      organizer: { id: 'organizer-1', companyId: 'company-1' },
+      actor: { id: 'organizer-1', companyId: 'company-1', role: 'EMPLOYEE' },
       room: roomOne,
       title: 'Sprint planning',
       startTime: new Date('2026-12-01T14:00:00Z'),
@@ -77,7 +77,7 @@ async function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] }
     unitOfWork,
     bookings,
     rooms,
-    { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
+    { lockForBooking: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
     { now: () => NOW },
   );
 

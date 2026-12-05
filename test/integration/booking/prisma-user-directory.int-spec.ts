@@ -13,18 +13,24 @@ import {
   seedBuilding,
 } from '../seed';
 import { clearDatabase, connect } from '../test-database';
+import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
 
 describe('PrismaUserDirectory', () => {
   let prisma: PrismaClient;
   let context: TenantContext;
+  let database: TenantDatabase;
   let users: PrismaUserDirectory;
 
-  beforeAll(async () => {
+  beforeAll(() => {
     prisma = connect();
     context = new TenantContext();
-    users = new PrismaUserDirectory(new TenantDatabase(prisma, context));
+    database = new TenantDatabase(prisma, context);
+    users = new PrismaUserDirectory(database);
+  });
+
+  beforeEach(async () => {
     await clearDatabase(prisma);
     await seedBuilding(prisma);
   });
@@ -35,7 +41,7 @@ describe('PrismaUserDirectory', () => {
 
   it('returns the users it finds, active or not', async () => {
     const found = await context.run(ACME_EMPLOYEE, () =>
-      users.findByIds([ACME_FORMER_EMPLOYEE_ID, ACME_GUEST_ID, UNKNOWN_USER_ID]),
+      users.lockForBooking([ACME_FORMER_EMPLOYEE_ID, ACME_GUEST_ID, UNKNOWN_USER_ID]),
     );
 
     expect(found).toEqual(
@@ -48,14 +54,42 @@ describe('PrismaUserDirectory', () => {
   });
 
   it('does not return people from another company', async () => {
-    const found = await context.run(ACME_EMPLOYEE, () => users.findByIds([BETA_ORGANIZER_ID]));
+    const found = await context.run(ACME_EMPLOYEE, () => users.lockForBooking([BETA_ORGANIZER_ID]));
 
     expect(found).toEqual([]);
   });
 
   it('does not return the building admin, who belongs to no company', async () => {
-    const found = await context.run(BUILDING_ADMIN, () => users.findByIds([BUILDING_ADMIN_ID]));
+    const found = await context.run(BUILDING_ADMIN, () =>
+      users.lockForBooking([BUILDING_ADMIN_ID]),
+    );
 
     expect(found).toEqual([]);
+  });
+
+  it('holds the users it returns until the transaction ends', async () => {
+    const lockDone = gate();
+    let locked = false;
+
+    const booking = context.run(ACME_EMPLOYEE, () =>
+      database.run(async () => {
+        await users.lockForBooking([ACME_GUEST_ID]);
+        locked = true;
+        await lockDone.opened;
+      }),
+    );
+    await waitUntil(() => locked);
+
+    const deactivation = (async () => {
+      await prisma.user.update({
+        where: { id: ACME_GUEST_ID },
+        data: { isActive: false, deactivatedAt: new Date('2030-06-01T12:00:00Z') },
+      });
+    })();
+    await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+
+    lockDone.open();
+    await booking;
+    await deactivation;
   });
 });

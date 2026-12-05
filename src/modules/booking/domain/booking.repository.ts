@@ -12,7 +12,8 @@ export interface BookingRepository {
     excludedBookingId?: string,
   ): Promise<boolean>;
 
-  // Confirmed bookings that start after now: the ones a cascade may still change.
+  // Confirmed bookings that start after now: the ones a cascade may still change. They
+  // stay held until the transaction ends, so no edit is saved over what the cascade does.
   findUpcomingOfCompany(companyId: string, now: Date): Promise<Booking[]>;
 
   findUpcomingInvolving(userId: string, now: Date): Promise<Booking[]>;

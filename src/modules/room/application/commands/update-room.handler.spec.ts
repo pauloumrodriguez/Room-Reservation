@@ -1,3 +1,4 @@
+import { RuleViolationsError } from '../../../../shared/domain/rule-violations-error';
 import { RecordingUnitOfWork } from '../../../../shared/testing/recording-unit-of-work';
 import { RoomNotFoundError } from '../../domain/errors/room-not-found.error';
 import { RoomHasFutureBookingsError } from '../../domain/errors/room-has-future-bookings.error';
@@ -99,6 +100,20 @@ describe('UpdateRoomHandler', () => {
     await expect(
       handler.execute(command({ name: 'Pau Brasil Room', capacity: 2 })),
     ).rejects.toBeInstanceOf(RoomHasFutureBookingsError);
+    expect(await stateOfIpe()).toMatchObject({ name: 'Ipe Room', capacity: 8 });
+  });
+
+  it('refuses a broken name and capacity together, before any lock or count', async () => {
+    const { unitOfWork, bookings, handler, stateOfIpe } = await setup();
+
+    const refusal = handler.execute(command({ name: 'I', capacity: 0 }));
+
+    await expect(refusal).rejects.toBeInstanceOf(RuleViolationsError);
+    await expect(refusal).rejects.toMatchObject({
+      violations: [{ code: 'INVALID_ROOM_NAME' }, { code: 'INVALID_ROOM_CAPACITY' }],
+    });
+    expect(unitOfWork.runs).toBe(0);
+    expect(bookings.calls).toEqual([]);
     expect(await stateOfIpe()).toMatchObject({ name: 'Ipe Room', capacity: 8 });
   });
 

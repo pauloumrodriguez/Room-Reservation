@@ -38,4 +38,19 @@ describe('BookingTitle', () => {
   it('rejects a title longer than 100 characters', () => {
     expect(() => BookingTitle.create('a'.repeat(101))).toThrow(InvalidBookingTitleError);
   });
+
+  // The CHECK of the database counts code points, so an emoji is one character here
+  // too, although JavaScript stores it in two UTF-16 code units.
+  describe('counting in Unicode characters', () => {
+    const rocket = '\u{1F680}';
+
+    it('rejects two emojis, which are two characters', () => {
+      expect(() => BookingTitle.create(rocket.repeat(2))).toThrow(InvalidBookingTitleError);
+    });
+
+    it('accepts 100 emojis and rejects 101', () => {
+      expect(BookingTitle.create(rocket.repeat(100)).value).toBe(rocket.repeat(100));
+      expect(() => BookingTitle.create(rocket.repeat(101))).toThrow(InvalidBookingTitleError);
+    });
+  });
 });

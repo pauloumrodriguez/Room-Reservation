@@ -24,6 +24,7 @@ import {
   seedBuilding,
 } from '../seed';
 import { clearDatabase, connect } from '../test-database';
+import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-11-30T12:00:00Z');
 const LATER = new Date('2026-11-30T13:00:00Z');
@@ -41,7 +42,7 @@ function at(time: string): Date {
 function acmeBooking(options: { id: string; start: string; end: string; guestIds?: string[] }) {
   return Booking.create({
     id: options.id,
-    organizer: { id: ACME_ORGANIZER_ID, companyId: ACME_ID },
+    actor: { id: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' },
     room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
     title: 'Weekly sync',
     startTime: at(options.start),
@@ -59,7 +60,7 @@ function acmeBooking(options: { id: string; start: string; end: string; guestIds
 function betaBooking(options: { id: string; start: string; end: string }) {
   return Booking.create({
     id: options.id,
-    organizer: { id: BETA_ORGANIZER_ID, companyId: BETA_ID },
+    actor: { id: BETA_ORGANIZER_ID, companyId: BETA_ID, role: 'EMPLOYEE' },
     room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
     title: 'Beta planning',
     startTime: at(options.start),
@@ -80,6 +81,7 @@ const UNKNOWN_BOOKING = '40000000-0000-4000-8000-000000000099';
 describe('PrismaBookingRepository', () => {
   let prisma: PrismaClient;
   let context: TenantContext;
+  let database: TenantDatabase;
   let repository: PrismaBookingRepository;
 
   const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> => context.run(tenant, work);
@@ -97,7 +99,8 @@ describe('PrismaBookingRepository', () => {
   beforeAll(() => {
     prisma = connect();
     context = new TenantContext();
-    repository = new PrismaBookingRepository(new TenantDatabase(prisma, context));
+    database = new TenantDatabase(prisma, context);
+    repository = new PrismaBookingRepository(database);
   });
 
   beforeEach(async () => {
@@ -343,6 +346,34 @@ describe('PrismaBookingRepository', () => {
       );
 
       expect(idsOf(found)).toEqual([BOOKING_1]);
+    });
+
+    // A cascade changes what it finds. Holding the rows makes an edit in progress commit
+    // first and the next one wait, so the cascade never saves over a version it did not see.
+    it.each<[string, () => Promise<Booking[]>]>([
+      ['of the company', () => repository.findUpcomingOfCompany(ACME_ID, now)],
+      ['involving a user', () => repository.findUpcomingInvolving(ACME_GUEST_ID, now)],
+    ])('holds the upcoming bookings %s until the transaction ends', async (_case, find) => {
+      const findDone = gate();
+      let found = false;
+
+      const cascade = as(ACME_EMPLOYEE, () =>
+        database.run(async () => {
+          await find();
+          found = true;
+          await findDone.opened;
+        }),
+      );
+      await waitUntil(() => found);
+
+      const edit = (async () => {
+        await prisma.booking.update({ where: { id: BOOKING_1 }, data: { title: 'Moved' } });
+      })();
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+
+      findDone.open();
+      await cascade;
+      await edit;
     });
   });
 });

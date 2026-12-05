@@ -2,7 +2,9 @@ import { RuleViolationsError } from '../../../../shared/domain/rule-violations-e
 import { RecordingUnitOfWork } from '../../../../shared/testing/recording-unit-of-work';
 import { RoomNotFoundError } from '../../../room/domain/errors/room-not-found.error';
 import { Booking } from '../../domain/booking';
+import type { BookingActor } from '../../domain/booking-actor';
 import type { RoomSnapshot, UserSnapshot } from '../../domain/booking-snapshots';
+import { BookingCreateForbiddenError } from '../../domain/errors/booking-create-forbidden.error';
 import { BookingConflictError } from '../../domain/errors/booking-conflict.error';
 import { IdempotencyKeyReusedError } from '../../domain/errors/idempotency-key-reused.error';
 import { InMemoryBookingRepository } from '../../infrastructure/in-memory-booking.repository';
@@ -13,19 +15,18 @@ import { CreateBookingCommand, type CreateBookingData } from './create-booking.c
 import { CreateBookingHandler } from './create-booking.handler';
 
 const NOW = new Date('2026-11-30T12:00:00Z');
-const organizer = { id: 'organizer-1', companyId: 'company-1' };
+const actor: BookingActor = { id: 'organizer-1', companyId: 'company-1', role: 'EMPLOYEE' };
 const activeRoom: RoomSnapshot = { id: 'room-1', capacity: 10, isActive: true };
 
 function command(overrides: Partial<CreateBookingData> = {}): CreateBookingCommand {
   return new CreateBookingCommand({
-    organizer,
+    actor,
     roomId: 'room-1',
     title: 'Sprint planning',
     // 11:00 to 12:00 in Sao Paulo
     startTime: new Date('2026-12-01T14:00:00Z'),
     endTime: new Date('2026-12-01T15:00:00Z'),
     guestIds: [],
-    allowGuestsToEdit: false,
     ...overrides,
   });
 }
@@ -75,7 +76,7 @@ function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] } = {})
     unitOfWork,
     bookings,
     rooms,
-    { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
+    { lockForBooking: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
     idempotencyKeys,
     { now: () => NOW },
     { generate: () => `booking-${String((generated += 1))}` },
@@ -97,6 +98,17 @@ async function violationCodesOf(action: () => Promise<unknown>): Promise<string[
 }
 
 describe('CreateBookingHandler', () => {
+  it('refuses the building admin before any key is reserved or any room is locked', async () => {
+    const { handler, locks, idempotencyKeys } = setup();
+    const buildingAdmin: BookingActor = { id: 'admin', companyId: null, role: 'BUILDING_ADMIN' };
+
+    await expect(
+      handler.execute(command({ actor: buildingAdmin, idempotencyKey: 'key-1' })),
+    ).rejects.toThrow(BookingCreateForbiddenError);
+    expect(idempotencyKeys.reservations).toEqual([]);
+    expect(locks).toEqual([]);
+  });
+
   it('creates a confirmed booking for the organizer, saves it and returns its id', async () => {
     const { handler, bookings } = setup();
 
@@ -163,7 +175,7 @@ describe('CreateBookingHandler', () => {
     await bookings.save(
       Booking.create({
         id: 'existing-booking',
-        organizer: { id: 'organizer-2', companyId: 'company-2' },
+        actor: { id: 'organizer-2', companyId: 'company-2', role: 'EMPLOYEE' },
         room: activeRoom,
         title: 'Other meeting',
         startTime: new Date('2026-12-01T14:30:00Z'),

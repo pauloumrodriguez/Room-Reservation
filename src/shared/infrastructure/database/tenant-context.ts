@@ -4,6 +4,10 @@ import type { UserRole } from '../../../generated/prisma/enums';
 import { MissingTenantContextError } from './missing-tenant-context.error';
 
 export interface Tenant {
+  // The caller, whom every transaction checks is still active. Null only for the
+  // operator's own scripts, such as the seed of the first BUILDING_ADMIN: a request
+  // always has one.
+  userId: string | null;
   companyId: string | null;
   role: UserRole;
 }

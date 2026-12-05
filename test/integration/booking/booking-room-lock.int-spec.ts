@@ -80,7 +80,7 @@ describe('Booking commands and room changes', () => {
   const bookMainRoom = () =>
     createBooking.execute(
       new CreateBookingCommand({
-        organizer: { id: ACME_ORGANIZER_ID, companyId: ACME_ID },
+        actor: { id: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' },
         roomId: MAIN_ROOM_ID,
         title: 'Sprint planning',
         startTime: new Date('2026-12-02T14:00:00Z'),

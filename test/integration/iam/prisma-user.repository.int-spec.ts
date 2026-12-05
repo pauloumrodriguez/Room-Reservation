@@ -9,6 +9,7 @@ import {
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import {
   ACME_ADMIN,
+  ACME_ADMIN_ID,
   ACME_FORMER_EMPLOYEE_ID,
   ACME_GUEST_ID,
   ACME_ID,
@@ -114,7 +115,13 @@ describe('PrismaUserRepository', () => {
     const found = await as(BUILDING_ADMIN, () => users.findActiveOfCompany(ACME_ID));
 
     expect(found.map((user) => user.id).sort()).toEqual(
-      [ACME_ORGANIZER_ID, ACME_GUEST_ID, ACME_OTHER_GUEST_ID, ACME_COMPANY_ADMIN_ID].sort(),
+      [
+        ACME_ORGANIZER_ID,
+        ACME_GUEST_ID,
+        ACME_OTHER_GUEST_ID,
+        ACME_ADMIN_ID,
+        ACME_COMPANY_ADMIN_ID,
+      ].sort(),
     );
     expect(found.map((user) => user.id)).not.toContain(ACME_FORMER_EMPLOYEE_ID);
   });

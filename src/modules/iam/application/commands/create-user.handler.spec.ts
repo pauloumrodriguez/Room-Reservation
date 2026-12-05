@@ -1,7 +1,9 @@
 import type { Actor } from '../../../../shared/domain/actor';
+import { RecordingUnitOfWork } from '../../../../shared/testing/recording-unit-of-work';
 import { CompanyNotFoundError } from '../../domain/errors/company-not-found.error';
 import { EmailAlreadyInUseError } from '../../domain/errors/email-already-in-use.error';
 import { ForbiddenActionError } from '../../domain/errors/forbidden-action.error';
+import { InvalidPasswordError } from '../../domain/errors/invalid-password.error';
 import { InMemoryCompanyRepository } from '../../infrastructure/in-memory-company.repository';
 import { InMemoryUserRepository } from '../../infrastructure/in-memory-user.repository';
 import type { PasswordHasher } from '../ports/password-hasher';
@@ -27,6 +29,7 @@ async function setup() {
   const companies = new InMemoryCompanyRepository();
   const users = new InMemoryUserRepository();
   const passwords = new FakePasswordHasher();
+  const unitOfWork = new RecordingUnitOfWork();
   let next = 0;
 
   await companies.add(company('acme', 'Acme'));
@@ -36,6 +39,7 @@ async function setup() {
   await companies.add(closed);
 
   const handler = new CreateUserHandler(
+    unitOfWork,
     companies,
     users,
     passwords,
@@ -43,7 +47,7 @@ async function setup() {
     { generate: () => `user-${String((next += 1))}` },
   );
 
-  return { users, passwords, handler };
+  return { companies, users, passwords, unitOfWork, handler };
 }
 
 function command(actor: Actor, overrides: Partial<CreateUserData> = {}): CreateUserCommand {
@@ -79,6 +83,16 @@ describe('CreateUserHandler', () => {
     });
   });
 
+  it('holds the company and adds the user in one transaction of that company', async () => {
+    const { companies, unitOfWork, handler } = await setup();
+    const hold = jest.spyOn(companies, 'findByIdForShare');
+
+    await handler.execute(command(acmeAdmin));
+
+    expect(unitOfWork.companies).toEqual(['acme']);
+    expect(hold).toHaveBeenCalledWith('acme');
+  });
+
   it('lets a company admin create an employee in their own company', async () => {
     const { users, handler } = await setup();
 
@@ -88,12 +102,31 @@ describe('CreateUserHandler', () => {
   });
 
   it('does not let a company admin create another company admin, and hashes nothing', async () => {
-    const { passwords, handler } = await setup();
+    const { passwords, unitOfWork, handler } = await setup();
 
     await expect(
       handler.execute(command(acmeAdmin, { role: 'COMPANY_ADMIN' })),
     ).rejects.toBeInstanceOf(ForbiddenActionError);
     expect(passwords.hashed).toEqual([]);
+    expect(unitOfWork.companies).toEqual([]);
+  });
+
+  it('refuses a password of 11 characters without hashing it', async () => {
+    const { users, passwords, handler } = await setup();
+
+    await expect(
+      handler.execute(command(buildingAdmin, { password: 'x'.repeat(11) })),
+    ).rejects.toBeInstanceOf(InvalidPasswordError);
+    expect(passwords.hashed).toEqual([]);
+    expect(await users.findById('acme', 'user-1')).toBeUndefined();
+  });
+
+  it('accepts a password of exactly 12 characters', async () => {
+    const { passwords, handler } = await setup();
+
+    await handler.execute(command(buildingAdmin, { password: 'x'.repeat(12) }));
+
+    expect(passwords.hashed).toEqual(['x'.repeat(12)]);
   });
 
   it('does not let an employee create anyone', async () => {

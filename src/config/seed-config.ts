@@ -1,4 +1,5 @@
-const MIN_PASSWORD_LENGTH = 12;
+import { Password } from '../modules/iam/domain/password';
+
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+$/;
 const REQUIRED = ['DATABASE_URL', 'SEED_ADMIN_NAME', 'SEED_ADMIN_EMAIL', 'SEED_ADMIN_PASSWORD'];
 
@@ -26,10 +27,11 @@ export function loadSeedConfig(env: NodeJS.ProcessEnv): SeedConfig {
     throw new Error('SEED_ADMIN_EMAIL is not a valid email.');
   }
 
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    throw new Error(
-      `SEED_ADMIN_PASSWORD must have at least ${String(MIN_PASSWORD_LENGTH)} characters.`,
-    );
+  // The first BUILDING_ADMIN follows the password rule of every other user.
+  try {
+    Password.create(password);
+  } catch {
+    throw new Error('SEED_ADMIN_PASSWORD must have 12 to 128 characters.');
   }
 
   return {

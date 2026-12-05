@@ -656,6 +656,16 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "The request is well written but breaks a business rule.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -959,6 +969,16 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "The request is well written but breaks a business rule.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1179,6 +1199,16 @@
           },
           "409": {
             "description": "The current state of a resource prevents the action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is well written but breaks a business rule.",
             "content": {
               "application/problem+json": {
                 "schema": {

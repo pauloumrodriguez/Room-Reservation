@@ -1,6 +1,8 @@
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { RoomNameAlreadyInUseError } from '../../../src/modules/room/domain/errors/room-name-already-in-use.error';
 import { Room } from '../../../src/modules/room/domain/room';
+import { RoomCapacity } from '../../../src/modules/room/domain/room-capacity';
+import { RoomName } from '../../../src/modules/room/domain/room-name';
 import { PrismaRoomRepository } from '../../../src/modules/room/infrastructure/prisma-room.repository';
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
@@ -72,8 +74,8 @@ describe('PrismaRoomRepository', () => {
 
   it('saves the name, the capacity and the active flag', async () => {
     const room = await mainRoom();
-    room.rename('Main Hall', NOW);
-    room.changeCapacity(12, 0, NOW);
+    room.rename(RoomName.create('Main Hall'), NOW);
+    room.changeCapacity(RoomCapacity.create(12), 0, NOW);
     room.deactivate(0, NOW);
 
     await asBuildingAdmin(() => rooms.save(room));
@@ -83,7 +85,7 @@ describe('PrismaRoomRepository', () => {
 
   it('lets a room change only the case of its own name', async () => {
     const room = await mainRoom();
-    room.rename('MAIN', NOW);
+    room.rename(RoomName.create('MAIN'), NOW);
 
     await asBuildingAdmin(() => rooms.save(room));
 
@@ -92,7 +94,7 @@ describe('PrismaRoomRepository', () => {
 
   it('refuses to rename a room to the name of another one', async () => {
     const room = await mainRoom();
-    room.rename('small', NOW);
+    room.rename(RoomName.create('small'), NOW);
 
     await expect(asBuildingAdmin(() => rooms.save(room))).rejects.toBeInstanceOf(
       RoomNameAlreadyInUseError,

@@ -164,6 +164,23 @@ describe('LoginHandler', () => {
     await expect(handler.execute(command())).resolves.toHaveProperty('accessToken');
   });
 
+  it('lets only 5 of many attempts sent at once reach the password of an email', async () => {
+    const { handler, work } = await setup();
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, () => handler.execute(command({ password: 'wrong' }))),
+    );
+
+    const refusals = results.map((result) =>
+      result.status === 'rejected' ? (result.reason as Error).name : 'accepted',
+    );
+    expect(refusals.toSorted()).toEqual([
+      ...Array<string>(5).fill('InvalidCredentialsError'),
+      ...Array<string>(3).fill('TooManyAttemptsError'),
+    ]);
+    expect(work.verify).toHaveBeenCalledTimes(5);
+  });
+
   it('counts the failures of an inactive user too', async () => {
     const { handler } = await setup({ isActive: false });
     await failTimes(handler, 5);

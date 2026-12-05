@@ -47,13 +47,13 @@ General authorship rules:
 8. **Time Conflict (No Overlap):** a room cannot have two CONFIRMED bookings with overlapping intervals (startA < endB && endA > startB), regardless of the company. When editing, the check ignores the booking itself.
 9. **Room State:** bookings cannot be created in or moved to rooms with isActive = false.
 10. **Immutable After Start:** once startTime <= now, the booking can no longer be edited or cancelled.
-11. **Title:** 3 to 100 characters after trimming leading and trailing spaces.
+11. **Title:** 3 to 100 characters after trimming leading and trailing spaces. Characters are Unicode code points, the way PostgreSQL counts them: a simple emoji counts as one.
 12. **Status:** CONFIRMED or CANCELLED. Cancelling changes the status and never deletes the booking. A booking that is already CANCELLED cannot be edited or cancelled again. "In progress" and "completed" are derived from the time, not stored as statuses.
 13. **Concurrency:** editing and cancelling require the current version of the booking (optimistic locking). If someone else changed the booking first, the operation is rejected and the client must fetch the new version.
 
 ## Room Rules
 
-- Unique name (case-insensitive), 2 to 60 characters. Integer capacity from 1 to 100.
+- Unique name (case-insensitive), 2 to 60 characters after trimming. Integer capacity from 1 to 100.
 - **Deactivate room:** blocked while the room has any future CONFIRMED booking.
 - **Reduce capacity:** blocked only if some future CONFIRMED booking has more participants (organizer + guests) than the new capacity.
 
@@ -62,6 +62,7 @@ General authorship rules:
 - Companies, users and rooms use soft delete (isActive = false). Nothing is physically deleted, because past bookings reference these records.
 - **Deactivate company:** deactivates all of its users, revokes their sessions and cascade-cancels all of the company's future bookings, in the same transaction.
 - **Deactivate user:** revokes the user's sessions, cancels the future bookings they organize and removes them from the guest list of future bookings.
+- A deactivated user, or anyone of a deactivated company, can do nothing more from the next request on, even with an access token issued before. A deactivation never leaves an active user in a deactivated company, nor a deactivated guest on a future booking, whatever runs at the same moment.
 - Email is unique across the entire system, because login is by email.
-- In the MVP, the first password is set by whoever creates the user (minimum of 12 characters). Passwords are stored only as hashes.
+- In the MVP, the first password is set by whoever creates the user (12 to 128 characters). Passwords are stored only as hashes.
 - Login responds with the same generic message for a nonexistent email, a wrong password, a deactivated user and a deactivated company.

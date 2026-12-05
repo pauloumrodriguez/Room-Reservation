@@ -26,7 +26,7 @@ interface TokenPair {
 
 // The whole API against the test database: login, tokens, the guard and RLS.
 // The login limiter lives as long as the app, and every request comes from the same
-// IP, so this file stays well under the 20 failures allowed per IP.
+// IP, so this file stays under the 20 attempts allowed per IP: 12 at most.
 describe('Authentication over HTTP', () => {
   let app: INestApplication<App>;
   let prisma: PrismaClient;
@@ -134,6 +134,20 @@ describe('Authentication over HTTP', () => {
       expect(response.status).toBe(429);
       expect(response.body).toMatchObject({ code: 'TOO_MANY_ATTEMPTS' });
       expect(Number(response.headers['retry-after'])).toBeGreaterThan(14 * 60);
+    });
+
+    it('lets only 5 of many attempts sent at once reach the password', async () => {
+      const responses = await Promise.all(
+        Array.from({ length: 7 }, () =>
+          server()
+            .post('/api/v1/auth/login')
+            .send({ email: 'bruno.acme@example.com', password: 'guess' }),
+        ),
+      );
+
+      expect(responses.map((response) => response.status).toSorted()).toEqual([
+        401, 401, 401, 401, 401, 429, 429,
+      ]);
     });
   });
 

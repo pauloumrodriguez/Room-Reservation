@@ -7,6 +7,7 @@ import type { Actor } from '../../../src/shared/domain/actor';
 import { insertBookings } from '../booking-rows';
 import { accessTokenFor, startApp } from '../http-app';
 import {
+  ACME_ADMIN_ID,
   ACME_GUEST_ID,
   ACME_ID,
   ACME_ORGANIZER_ID,
@@ -21,7 +22,6 @@ import {
 } from '../seed';
 import { clearDatabase, connect } from '../test-database';
 
-const ACME_ADMIN_ID = '20000000-0000-4000-8000-000000000007';
 const UNKNOWN_ID = '40000000-0000-4000-8000-000000000099';
 const FABIO_ID = '20000000-0000-4000-8000-000000000008';
 const GABI_ID = '20000000-0000-4000-8000-000000000009';
@@ -329,6 +329,17 @@ describe('Bookings over HTTP', () => {
 
       expect(response.status).toBe(422);
       expect(response.body).toMatchObject({ code: 'RULE_VIOLATIONS', errors: [{ code }] });
+    });
+
+    // The database counts the title in Unicode characters, and so does the domain: an
+    // emoji is one character, even if JavaScript stores it as two code units.
+    it('counts the title in Unicode characters, as the database does', async () => {
+      const tooShort = await create(ana, { ...NEW_BOOKING, title: '\u{1F680}\u{1F680}' });
+      const longest = await create(ana, { ...NEW_BOOKING, title: '\u{1F680}'.repeat(100) });
+
+      expect(tooShort.status).toBe(422);
+      expect(tooShort.body).toMatchObject({ errors: [{ code: 'INVALID_BOOKING_TITLE' }] });
+      expect(longest.status).toBe(201);
     });
 
     // The small room holds 4: Ana and four guests make 5. A guest listed twice counts once.

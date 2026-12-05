@@ -4,6 +4,7 @@ import type { UnitOfWork } from '../../../../shared/application/unit-of-work';
 import { RoomNotFoundError } from '../../../room/domain/errors/room-not-found.error';
 import { Booking } from '../../domain/booking';
 import { BookingConflictChecker } from '../../domain/booking-conflict-checker';
+import type { OrganizerSnapshot } from '../../domain/booking-snapshots';
 import type { BookingRepository } from '../../domain/booking.repository';
 import { IdempotencyKeyReusedError } from '../../domain/errors/idempotency-key-reused.error';
 import { fingerprintOf } from '../booking-fingerprint';
@@ -34,11 +35,14 @@ export class CreateBookingHandler {
 
   async execute(command: CreateBookingCommand): Promise<string> {
     const { data } = command;
+    // Who may book is the booking's rule. Asked first, so a refused actor reserves no
+    // key and locks no room.
+    const organizer = Booking.organizerOf(data.actor);
     const now = this.clock.now();
     const bookingId = this.ids.generate();
 
     return await this.unitOfWork.run(async () => {
-      const earlierBookingId = await this.earlierBookingOf(data, bookingId, now);
+      const earlierBookingId = await this.earlierBookingOf(data, organizer, bookingId, now);
       if (earlierBookingId !== undefined) {
         return earlierBookingId;
       }
@@ -48,11 +52,11 @@ export class CreateBookingHandler {
         throw new RoomNotFoundError();
       }
 
-      const guestCandidates = await this.users.findByIds(data.guestIds);
+      const guestCandidates = await this.users.lockForBooking(data.guestIds);
 
       const booking = Booking.create({
         id: bookingId,
-        organizer: data.organizer,
+        actor: data.actor,
         room,
         title: data.title,
         startTime: data.startTime,
@@ -74,6 +78,7 @@ export class CreateBookingHandler {
   // and nothing new is written. The same key for a different booking is refused.
   private async earlierBookingOf(
     data: CreateBookingData,
+    organizer: OrganizerSnapshot,
     bookingId: string,
     now: Date,
   ): Promise<string | undefined> {
@@ -82,8 +87,8 @@ export class CreateBookingHandler {
     }
 
     const reserved = await this.idempotencyKeys.reserve({
-      userId: data.organizer.id,
-      companyId: data.organizer.companyId,
+      userId: organizer.id,
+      companyId: organizer.companyId,
       key: data.idempotencyKey,
       fingerprint: fingerprintOf(data),
       bookingId,

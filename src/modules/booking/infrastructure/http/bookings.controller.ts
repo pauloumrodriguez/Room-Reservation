@@ -61,7 +61,6 @@ import {
 } from '../../../../shared/infrastructure/http/request-validation.error';
 import { Roles } from '../../../../shared/infrastructure/http/roles.decorator';
 import { UuidParam } from '../../../../shared/infrastructure/http/uuid-param.decorator';
-import { ForbiddenActionError } from '../../../iam/domain/errors/forbidden-action.error';
 import { CancelBookingCommand } from '../../application/commands/cancel-booking.command';
 import { CancelBookingHandler } from '../../application/commands/cancel-booking.handler';
 import { CreateBookingCommand } from '../../application/commands/create-booking.command';
@@ -74,7 +73,6 @@ import { GetBookingQuery } from '../../application/queries/get-booking.query';
 import { GetCompanyBookingsHandler } from '../../application/queries/get-company-bookings.handler';
 import { GetCompanyBookingsQuery } from '../../application/queries/get-company-bookings.query';
 import type { BookingStatus } from '../../domain/booking';
-import type { OrganizerSnapshot } from '../../domain/booking-snapshots';
 import type { LocalDate } from '../../domain/building-time';
 import { BookingResponse } from './booking.responses';
 import { IsLocalDate, ToLocalDate } from './local-date-query';
@@ -265,13 +263,13 @@ export class BookingsController {
 
     const bookingId = await this.createBooking.execute(
       new CreateBookingCommand({
-        organizer: organizerOf(actor),
+        actor,
         roomId: body.roomId,
         title: body.title,
         startTime: body.startTime,
         endTime: body.endTime,
         guestIds: body.guestIds ?? [],
-        allowGuestsToEdit: body.allowGuestsToEdit ?? false,
+        allowGuestsToEdit: body.allowGuestsToEdit,
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       }),
     );
@@ -386,15 +384,6 @@ export class BookingsController {
 
     return view;
   }
-}
-
-// @Roles keeps the building admin out, so whoever gets here belongs to a company.
-function organizerOf(actor: AuthenticatedUser): OrganizerSnapshot {
-  if (actor.companyId === null) {
-    throw new ForbiddenActionError();
-  }
-
-  return { id: actor.id, companyId: actor.companyId };
 }
 
 function assertEndsAfterStart(startTime: Date, endTime: Date): void {

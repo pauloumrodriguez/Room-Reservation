@@ -8,11 +8,24 @@ import { OutsideBusinessHoursError } from './errors/outside-business-hours.error
 
 const MINIMUM_DURATION_MS = 30 * 60 * 1000;
 
+// Date is mutable, so the slot keeps its own copies and hands out new ones: a time
+// that passed the rules cannot be changed from outside.
 export class TimeSlot {
-  private constructor(
-    readonly startTime: Date,
-    readonly endTime: Date,
-  ) {}
+  private readonly start: Date;
+  private readonly end: Date;
+
+  private constructor(startTime: Date, endTime: Date) {
+    this.start = new Date(startTime);
+    this.end = new Date(endTime);
+  }
+
+  get startTime(): Date {
+    return new Date(this.start);
+  }
+
+  get endTime(): Date {
+    return new Date(this.end);
+  }
 
   static create(startTime: Date, endTime: Date): TimeSlot {
     const violations: DomainError[] = [];
@@ -37,10 +50,7 @@ export class TimeSlot {
   }
 
   overlaps(other: TimeSlot): boolean {
-    return (
-      this.startTime.getTime() < other.endTime.getTime() &&
-      this.endTime.getTime() > other.startTime.getTime()
-    );
+    return this.start.getTime() < other.end.getTime() && this.end.getTime() > other.start.getTime();
   }
 }
 

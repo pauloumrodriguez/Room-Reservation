@@ -55,6 +55,26 @@ describe('TimeSlot', () => {
       expect(codes).toEqual(['OUTSIDE_BUSINESS_HOURS']);
     });
 
+    it('rejects a slot that starts at 07:45, one step before opening', () => {
+      // 07:45 to 09:00 in Sao Paulo
+      const startTime = new Date('2026-12-01T10:45:00Z');
+      const endTime = new Date('2026-12-01T12:00:00Z');
+
+      const codes = violationCodesOf(() => TimeSlot.create(startTime, endTime));
+
+      expect(codes).toEqual(['OUTSIDE_BUSINESS_HOURS']);
+    });
+
+    it('rejects a slot that ends at 23:15, one step after closing', () => {
+      // 22:00 to 23:15 in Sao Paulo
+      const startTime = new Date('2026-12-02T01:00:00Z');
+      const endTime = new Date('2026-12-02T02:15:00Z');
+
+      const codes = violationCodesOf(() => TimeSlot.create(startTime, endTime));
+
+      expect(codes).toEqual(['OUTSIDE_BUSINESS_HOURS']);
+    });
+
     it('accepts a slot from exactly opening to exactly closing time', () => {
       // 08:00 to 23:00 in Sao Paulo
       const startTime = new Date('2026-12-01T11:00:00Z');
@@ -127,6 +147,15 @@ describe('TimeSlot', () => {
       expect(codes).toEqual(['BOOKING_TOO_SHORT']);
     });
 
+    it('rejects a slot of 29 minutes, which is also off the grid', () => {
+      const startTime = new Date('2026-12-01T14:00:00Z');
+      const endTime = new Date('2026-12-01T14:29:00Z');
+
+      const codes = violationCodesOf(() => TimeSlot.create(startTime, endTime));
+
+      expect(codes).toEqual(['INVALID_TIME_GRANULARITY', 'BOOKING_TOO_SHORT']);
+    });
+
     it('accepts a slot of exactly 30 minutes', () => {
       const startTime = new Date('2026-12-01T14:00:00Z');
       const endTime = new Date('2026-12-01T14:30:00Z');
@@ -158,6 +187,35 @@ describe('TimeSlot', () => {
       'INVALID_TIME_GRANULARITY',
       'BOOKING_TOO_SHORT',
     ]);
+  });
+
+  // Date is mutable: a slot keeps copies, so no one can move a validated time by
+  // changing the Date they passed in or the one they read back.
+  describe('copies of the dates', () => {
+    it('is not changed by a later change to the dates it was created from', () => {
+      const startTime = new Date('2026-12-01T14:00:00Z');
+      const endTime = new Date('2026-12-01T15:00:00Z');
+      const slot = TimeSlot.create(startTime, endTime);
+
+      startTime.setUTCHours(3);
+      endTime.setUTCHours(4);
+
+      expect(slot.startTime).toEqual(new Date('2026-12-01T14:00:00Z'));
+      expect(slot.endTime).toEqual(new Date('2026-12-01T15:00:00Z'));
+    });
+
+    it('is not changed by a change to the dates it hands out', () => {
+      const slot = TimeSlot.create(
+        new Date('2026-12-01T14:00:00Z'),
+        new Date('2026-12-01T15:00:00Z'),
+      );
+
+      slot.startTime.setUTCHours(3);
+      slot.endTime.setUTCHours(4);
+
+      expect(slot.startTime).toEqual(new Date('2026-12-01T14:00:00Z'));
+      expect(slot.endTime).toEqual(new Date('2026-12-01T15:00:00Z'));
+    });
   });
 
   describe('overlaps', () => {

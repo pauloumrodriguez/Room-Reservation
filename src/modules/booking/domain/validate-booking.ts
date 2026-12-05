@@ -36,7 +36,7 @@ export function validateBooking(input: BookingRulesInput): ValidBookingData {
 
   const slot = attempt(() => TimeSlot.create(input.startTime, input.endTime), violations);
 
-  if (input.startTime.getTime() < input.now.getTime()) {
+  if (input.startTime.getTime() < toWholeSecond(input.now).getTime()) {
     violations.push(new BookingInPastError());
   }
 
@@ -65,6 +65,12 @@ export function validateBooking(input: BookingRulesInput): ValidBookingData {
   }
 
   return { slot, title, guestIds };
+}
+
+// docs/01, rule 5: "now" has second precision. At 14:00:00.999 it is still 14:00:00,
+// so a booking that starts at 14:00:00 is not in the past yet.
+function toWholeSecond(instant: Date): Date {
+  return new Date(Math.floor(instant.getTime() / 1000) * 1000);
 }
 
 function isValidGuest(guestId: string, input: BookingRulesInput): boolean {

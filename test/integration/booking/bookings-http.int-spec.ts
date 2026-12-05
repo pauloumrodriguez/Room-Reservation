@@ -331,6 +331,17 @@ describe('Bookings over HTTP', () => {
       expect(response.body).toMatchObject({ code: 'RULE_VIOLATIONS', errors: [{ code }] });
     });
 
+    // The database counts the title in Unicode characters, and so does the domain: an
+    // emoji is one character, even if JavaScript stores it as two code units.
+    it('counts the title in Unicode characters, as the database does', async () => {
+      const tooShort = await create(ana, { ...NEW_BOOKING, title: '\u{1F680}\u{1F680}' });
+      const longest = await create(ana, { ...NEW_BOOKING, title: '\u{1F680}'.repeat(100) });
+
+      expect(tooShort.status).toBe(422);
+      expect(tooShort.body).toMatchObject({ errors: [{ code: 'INVALID_BOOKING_TITLE' }] });
+      expect(longest.status).toBe(201);
+    });
+
     // The small room holds 4: Ana and four guests make 5. A guest listed twice counts once.
     it('refuses more people than the room holds', async () => {
       await prisma.user.createMany({

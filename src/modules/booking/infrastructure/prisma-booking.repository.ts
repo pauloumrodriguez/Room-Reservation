@@ -2,6 +2,7 @@ import type { Prisma } from '../../../generated/prisma/client';
 import {
   EXCLUSION_VIOLATION,
   postgresErrorCode,
+  violatedCheckConstraint,
 } from '../../../shared/infrastructure/database/postgres-error-code';
 import type {
   TenantDatabase,
@@ -11,6 +12,7 @@ import { Booking, type BookingState } from '../domain/booking';
 import type { BookingRepository } from '../domain/booking.repository';
 import { BookingConflictError } from '../domain/errors/booking-conflict.error';
 import { ConcurrentModificationError } from '../domain/errors/concurrent-modification.error';
+import { InvalidBookingTitleError } from '../domain/errors/invalid-booking-title.error';
 import type { TimeSlot } from '../domain/time-slot';
 
 export class PrismaBookingRepository implements BookingRepository {
@@ -29,6 +31,12 @@ export class PrismaBookingRepository implements BookingRepository {
       // race between two requests that both passed the conflict check.
       if (postgresErrorCode(error) === EXCLUSION_VIOLATION) {
         throw new BookingConflictError();
+      }
+
+      // BookingTitle counts like the CHECK, so this only happens if a title skipped
+      // the domain. It answers as the rule it breaks, not as a 500.
+      if (violatedCheckConstraint(error) === 'bookings_title_ck') {
+        throw new InvalidBookingTitleError();
       }
 
       throw error;

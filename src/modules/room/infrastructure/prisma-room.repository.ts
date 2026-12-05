@@ -1,8 +1,13 @@
-import { violatedUniqueIndex } from '../../../shared/infrastructure/database/postgres-error-code';
+import {
+  violatedCheckConstraint,
+  violatedUniqueIndex,
+} from '../../../shared/infrastructure/database/postgres-error-code';
 import type {
   TenantDatabase,
   TenantTransaction,
 } from '../../../shared/infrastructure/database/tenant-database';
+import { InvalidRoomCapacityError } from '../domain/errors/invalid-room-capacity.error';
+import { InvalidRoomNameError } from '../domain/errors/invalid-room-name.error';
 import { RoomNameAlreadyInUseError } from '../domain/errors/room-name-already-in-use.error';
 import { Room, type RoomState } from '../domain/room';
 import type { RoomRepository } from '../domain/room.repository';
@@ -10,6 +15,13 @@ import type { RoomRepository } from '../domain/room.repository';
 // The unique index on lower(name) decides name conflicts, inactive rooms included,
 // so two simultaneous requests with the same name cannot both get through.
 const NAME_INDEX = 'rooms_name_uq';
+
+// The CHECK constraints keep the same rules as RoomName and RoomCapacity. One of them
+// failing means a value skipped the domain: it answers as the rule it breaks.
+const ERROR_BY_CHECK: Readonly<Record<string, () => Error>> = {
+  rooms_name_ck: () => new InvalidRoomNameError(),
+  rooms_capacity_ck: () => new InvalidRoomCapacityError(),
+};
 
 export class PrismaRoomRepository implements RoomRepository {
   constructor(private readonly database: TenantDatabase) {}
@@ -48,6 +60,12 @@ export class PrismaRoomRepository implements RoomRepository {
     } catch (error) {
       if (violatedUniqueIndex(error) === NAME_INDEX) {
         throw new RoomNameAlreadyInUseError();
+      }
+
+      const check = ERROR_BY_CHECK[violatedCheckConstraint(error) ?? ''];
+
+      if (check !== undefined) {
+        throw check();
       }
 
       throw error;

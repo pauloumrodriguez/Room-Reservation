@@ -1,5 +1,6 @@
 import { Prisma } from '../../../generated/prisma/client';
 
+export const CHECK_VIOLATION = '23514';
 export const EXCLUSION_VIOLATION = '23P01';
 export const UNIQUE_VIOLATION = '23505';
 
@@ -28,6 +29,18 @@ export function violatedUniqueIndex(error: unknown): string | undefined {
   }
 
   return typeof constraint.index === 'string' ? constraint.index : undefined;
+}
+
+// Which CHECK constraint refused a row, such as rooms_name_ck. For a CHECK the driver
+// adapter keeps no constraint field, only the message, which names it in quotes.
+export function violatedCheckConstraint(error: unknown): string | undefined {
+  const cause = driverCauseOf(error);
+
+  if (cause?.originalCode !== CHECK_VIOLATION || typeof cause.originalMessage !== 'string') {
+    return undefined;
+  }
+
+  return /violates check constraint "([^"]+)"/.exec(cause.originalMessage)?.[1];
 }
 
 function driverCauseOf(error: unknown): Record<string, unknown> | undefined {

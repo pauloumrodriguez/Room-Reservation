@@ -23,7 +23,9 @@ export class LoginHandler {
     const attempt = { email: command.data.email.trim().toLowerCase(), ip };
     const now = this.clock.now();
 
-    const secondsToWait = await this.limiter.secondsToWait(attempt, now);
+    // The attempt counts from here on, before the slow password check: attempts sent
+    // at once cannot all get through while the first ones are still verifying.
+    const secondsToWait = await this.limiter.tryAcquire(attempt, now);
 
     if (secondsToWait > 0) {
       throw new TooManyAttemptsError(secondsToWait);
@@ -32,12 +34,12 @@ export class LoginHandler {
     const user = await this.users.findByEmail(attempt.email);
     const passwordMatches = await this.checkPassword(password, user);
 
+    // Nothing else to record: the attempt already counts as a failure.
     if (user === undefined || !passwordMatches || !user.isActive) {
-      await this.limiter.recordFailure(attempt, now);
       throw new InvalidCredentialsError();
     }
 
-    await this.limiter.recordSuccess(attempt);
+    await this.limiter.recordSuccess(attempt, now);
 
     const refreshToken = this.sessionTokens.startFamily(user.id, now);
     await this.refreshTokens.save(refreshToken);

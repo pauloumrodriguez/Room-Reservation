@@ -1,6 +1,6 @@
 import { violatedUniqueIndex } from '../../../shared/infrastructure/database/postgres-error-code';
 import type { TenantDatabase } from '../../../shared/infrastructure/database/tenant-database';
-import { Company } from '../domain/company';
+import { Company, type CompanyState } from '../domain/company';
 import type { CompanyRepository } from '../domain/company.repository';
 import { CompanyNameAlreadyInUseError } from '../domain/errors/company-name-already-in-use.error';
 
@@ -50,5 +50,19 @@ export class PrismaCompanyRepository implements CompanyRepository {
     );
 
     return row === null ? undefined : Company.restore(row);
+  }
+
+  // company_lock() reads the company FOR SHARE, and only inside the company the
+  // transaction acts in. The lock lasts until the transaction ends, so this is called
+  // inside the unit of work of the command.
+  async findByIdForShare(companyId: string): Promise<Company | undefined> {
+    const rows = await this.database.transaction(
+      (tx) => tx.$queryRaw<CompanyState[]>`
+        SELECT id, name, is_active AS "isActive", deactivated_at AS "deactivatedAt",
+               created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM company_lock(${companyId}::uuid)`,
+    );
+
+    return rows[0] === undefined ? undefined : Company.restore(rows[0]);
   }
 }

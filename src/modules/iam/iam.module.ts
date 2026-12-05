@@ -172,13 +172,15 @@ import { RandomRefreshTokenGenerator } from './infrastructure/random-refresh-tok
     {
       provide: CreateUserHandler,
       useFactory: (
+        database: TenantDatabase,
         companies: PrismaCompanyRepository,
         users: PrismaUserRepository,
         passwords: Argon2PasswordHasher,
         clock: SystemClock,
         ids: UuidV7Generator,
-      ) => new CreateUserHandler(companies, users, passwords, clock, ids),
+      ) => new CreateUserHandler(database, companies, users, passwords, clock, ids),
       inject: [
+        TenantDatabase,
         PrismaCompanyRepository,
         PrismaUserRepository,
         Argon2PasswordHasher,

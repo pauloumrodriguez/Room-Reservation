@@ -77,7 +77,7 @@ async function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] }
     unitOfWork,
     bookings,
     rooms,
-    { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
+    { lockForBooking: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
     { now: () => NOW },
   );
 

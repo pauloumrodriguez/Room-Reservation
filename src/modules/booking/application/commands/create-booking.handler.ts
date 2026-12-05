@@ -52,7 +52,7 @@ export class CreateBookingHandler {
         throw new RoomNotFoundError();
       }
 
-      const guestCandidates = await this.users.findByIds(data.guestIds);
+      const guestCandidates = await this.users.lockForBooking(data.guestIds);
 
       const booking = Booking.create({
         id: bookingId,

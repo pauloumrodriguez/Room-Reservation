@@ -76,7 +76,7 @@ function setup(options: { rooms?: RoomSnapshot[]; users?: UserSnapshot[] } = {})
     unitOfWork,
     bookings,
     rooms,
-    { findByIds: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
+    { lockForBooking: (ids) => Promise.resolve(userList.filter((user) => ids.includes(user.id))) },
     idempotencyKeys,
     { now: () => NOW },
     { generate: () => `booking-${String((generated += 1))}` },

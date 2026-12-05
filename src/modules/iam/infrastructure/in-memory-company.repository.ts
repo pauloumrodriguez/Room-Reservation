@@ -32,4 +32,9 @@ export class InMemoryCompanyRepository implements CompanyRepository {
 
     return Promise.resolve(state === undefined ? undefined : Company.restore(state));
   }
+
+  // Nothing to hold in memory: the lock is a database matter, covered by integration tests.
+  findByIdForShare(companyId: string): Promise<Company | undefined> {
+    return this.findById(companyId);
+  }
 }

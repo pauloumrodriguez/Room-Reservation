@@ -9,6 +9,7 @@ import {
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_ADMIN, ACME_EMPLOYEE, ACME_ID, BETA_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
 import { clearDatabase, connect } from '../test-database';
+import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NEW_ID = '10000000-0000-4000-8000-000000000003';
 const OTHER_NEW_ID = '10000000-0000-4000-8000-000000000004';
@@ -18,6 +19,7 @@ const LATER = new Date('2026-12-01T13:00:00Z');
 describe('PrismaCompanyRepository', () => {
   let prisma: PrismaClient;
   let context: TenantContext;
+  let database: TenantDatabase;
   let companies: PrismaCompanyRepository;
 
   const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> => context.run(tenant, work);
@@ -26,7 +28,8 @@ describe('PrismaCompanyRepository', () => {
   beforeAll(() => {
     prisma = connect();
     context = new TenantContext();
-    companies = new PrismaCompanyRepository(new TenantDatabase(prisma, context));
+    database = new TenantDatabase(prisma, context);
+    companies = new PrismaCompanyRepository(database);
   });
 
   beforeEach(async () => {
@@ -87,5 +90,63 @@ describe('PrismaCompanyRepository', () => {
       as(ACME_ADMIN, () => companies.add(newCompany(NEW_ID, 'Gamma Labs'))),
     ).rejects.toThrow();
     await expect(prisma.company.count()).resolves.toBe(2);
+  });
+
+  describe('findByIdForShare', () => {
+    it.each<[string, Tenant]>([
+      ['the BUILDING_ADMIN', BUILDING_ADMIN],
+      ['its own admin', ACME_ADMIN],
+    ])('reads the company the transaction acts in for %s', async (_case, tenant) => {
+      const acme = await as(tenant, () =>
+        database.runInCompany(ACME_ID, () => companies.findByIdForShare(ACME_ID)),
+      );
+
+      expect(acme?.toState()).toMatchObject({ id: ACME_ID, name: 'Acme', isActive: true });
+    });
+
+    it('finds no company outside the one the transaction acts in', async () => {
+      await expect(
+        as(BUILDING_ADMIN, () =>
+          database.runInCompany(ACME_ID, () => companies.findByIdForShare(BETA_ID)),
+        ),
+      ).resolves.toBeUndefined();
+      await expect(
+        as(BUILDING_ADMIN, () => database.run(() => companies.findByIdForShare(ACME_ID))),
+      ).resolves.toBeUndefined();
+    });
+
+    it('holds nothing for an employee, who adds nobody', async () => {
+      await expect(
+        as(ACME_EMPLOYEE, () =>
+          database.runInCompany(ACME_ID, () => companies.findByIdForShare(ACME_ID)),
+        ),
+      ).resolves.toBeUndefined();
+    });
+
+    it('holds the company until the transaction ends', async () => {
+      const holdDone = gate();
+      let held = false;
+
+      const creation = as(BUILDING_ADMIN, () =>
+        database.runInCompany(ACME_ID, async () => {
+          await companies.findByIdForShare(ACME_ID);
+          held = true;
+          await holdDone.opened;
+        }),
+      );
+      await waitUntil(() => held);
+
+      const deactivation = (async () => {
+        await prisma.company.update({
+          where: { id: ACME_ID },
+          data: { isActive: false, deactivatedAt: LATER },
+        });
+      })();
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+
+      holdDone.open();
+      await creation;
+      await deactivation;
+    });
   });
 });

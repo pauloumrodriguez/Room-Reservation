@@ -74,7 +74,10 @@ export class PrismaRefreshTokenStore implements RefreshTokenStore {
   }
 
   // Runs as the caller, unlike the methods above: deactivating someone happens inside
-  // a unit of work, and the revocation must commit or roll back with it.
+  // a unit of work, and the revocation must commit or roll back with it. It takes no
+  // family lock, so a token that a rotation adds at this very moment escapes it. That
+  // token is still useless: refresh refuses a deactivated user, and so does every
+  // request made with the access token that comes with it.
   async revokeAllOfUsers(userIds: readonly string[], now: Date): Promise<void> {
     await this.database.transaction((tx) =>
       tx.refreshToken.updateMany({

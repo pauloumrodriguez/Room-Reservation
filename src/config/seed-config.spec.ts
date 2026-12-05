@@ -31,9 +31,21 @@ describe('loadSeedConfig', () => {
     );
   });
 
-  it('refuses a password shorter than 12 characters, the minimum of the API', () => {
-    expect(() => loadSeedConfig({ ...ENV, SEED_ADMIN_PASSWORD: 'short' })).toThrow(
-      'SEED_ADMIN_PASSWORD must have at least 12 characters.',
+  // The same rule as a password created through the API, counted the same way.
+  it.each([
+    ['shorter than 12 characters', 'x'.repeat(11)],
+    ['longer than 128 characters', 'x'.repeat(129)],
+    ['of 11 characters that take 22 UTF-16 units', '🔑'.repeat(11)],
+  ])('refuses a password %s', (_case, password) => {
+    expect(() => loadSeedConfig({ ...ENV, SEED_ADMIN_PASSWORD: password })).toThrow(
+      'SEED_ADMIN_PASSWORD must have 12 to 128 characters.',
     );
+  });
+
+  it.each([
+    ['of 12 characters', 'x'.repeat(12)],
+    ['of 128 characters', 'x'.repeat(128)],
+  ])('accepts a password %s', (_case, password) => {
+    expect(loadSeedConfig({ ...ENV, SEED_ADMIN_PASSWORD: password }).admin.password).toBe(password);
   });
 });

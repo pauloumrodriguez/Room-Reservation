@@ -17,7 +17,7 @@ async function setup(now: Date = NOW) {
   await bookings.save(
     Booking.create({
       id: 'booking-1',
-      organizer: { id: 'organizer-1', companyId: 'company-1' },
+      actor: { id: 'organizer-1', companyId: 'company-1', role: 'EMPLOYEE' },
       room: { id: 'room-1', capacity: 10, isActive: true },
       title: 'Sprint planning',
       // 11:00 to 12:00 in Sao Paulo

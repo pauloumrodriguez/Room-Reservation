@@ -18,7 +18,7 @@ function booking({ id, organizerId, guestIds = [], startTime }: BookingOptions):
 
   return Booking.create({
     id,
-    organizer: { id: organizerId ?? 'organizer-1', companyId: 'company-1' },
+    actor: { id: organizerId ?? 'organizer-1', companyId: 'company-1', role: 'EMPLOYEE' },
     room: { id: 'room-1', capacity: 10, isActive: true },
     title: 'Sprint planning',
     startTime: start,

@@ -19,7 +19,11 @@ function confirmedBooking(options: {
 }): Booking {
   return Booking.create({
     id: options.id,
-    organizer: { id: `organizer-of-${options.id}`, companyId: options.companyId ?? 'company-1' },
+    actor: {
+      id: `organizer-of-${options.id}`,
+      companyId: options.companyId ?? 'company-1',
+      role: 'EMPLOYEE',
+    },
     room: { id: options.roomId, capacity: 10, isActive: true },
     title: 'Weekly sync',
     startTime: new Date(`2026-12-01T${options.start}:00Z`),

@@ -1,13 +1,15 @@
-import type { OrganizerSnapshot } from '../../domain/booking-snapshots';
+import type { BookingActor } from '../../domain/booking-actor';
 
 export interface CreateBookingData {
-  organizer: OrganizerSnapshot;
+  // Who asks for the booking. The booking decides whether they may and makes them
+  // its organizer.
+  actor: BookingActor;
   roomId: string;
   title: string;
   startTime: Date;
   endTime: Date;
   guestIds: readonly string[];
-  allowGuestsToEdit: boolean;
+  allowGuestsToEdit?: boolean;
   // Sent by the client so a retry of the same request does not book twice.
   idempotencyKey?: string;
 }

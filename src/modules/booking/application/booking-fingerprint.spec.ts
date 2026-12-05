@@ -2,7 +2,7 @@ import type { CreateBookingData } from './commands/create-booking.command';
 import { fingerprintOf } from './booking-fingerprint';
 
 const request: CreateBookingData = {
-  organizer: { id: 'ana', companyId: 'acme' },
+  actor: { id: 'ana', companyId: 'acme', role: 'EMPLOYEE' },
   roomId: 'main',
   title: 'Sprint planning',
   startTime: new Date('2026-12-01T14:00:00Z'),
@@ -22,6 +22,12 @@ describe('fingerprintOf', () => {
     };
 
     expect(fingerprintOf(sameBooking)).toBe(fingerprintOf(request));
+  });
+
+  it('reads a missing guest edit flag as false, its default', () => {
+    const withoutTheFlag: CreateBookingData = { ...request, allowGuestsToEdit: undefined };
+
+    expect(fingerprintOf(withoutTheFlag)).toBe(fingerprintOf(request));
   });
 
   it('ignores the idempotency key itself', () => {

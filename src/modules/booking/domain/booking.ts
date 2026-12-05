@@ -4,6 +4,7 @@ import { BookingTitle } from './booking-title';
 import { BookingAlreadyCancelledError } from './errors/booking-already-cancelled.error';
 import { BookingAlreadyStartedError } from './errors/booking-already-started.error';
 import { BookingCancelForbiddenError } from './errors/booking-cancel-forbidden.error';
+import { BookingCreateForbiddenError } from './errors/booking-create-forbidden.error';
 import { BookingEditForbiddenError } from './errors/booking-edit-forbidden.error';
 import { ConcurrentModificationError } from './errors/concurrent-modification.error';
 import { GuestCannotChangeFieldError } from './errors/guest-cannot-change-field.error';
@@ -14,14 +15,16 @@ export type BookingStatus = 'CONFIRMED' | 'CANCELLED';
 
 export interface CreateBookingInput {
   id: string;
-  organizer: OrganizerSnapshot;
+  // Whoever creates the booking: they become its organizer.
+  actor: BookingActor;
   room: RoomSnapshot;
   title: string;
   startTime: Date;
   endTime: Date;
   guestIds: readonly string[];
   guestCandidates: readonly UserSnapshot[];
-  allowGuestsToEdit: boolean;
+  // Left out, guests may not edit: only the organizer or a company admin opens it.
+  allowGuestsToEdit?: boolean;
   now: Date;
 }
 
@@ -83,9 +86,20 @@ interface BookingProps {
 export class Booking {
   private constructor(private readonly props: BookingProps) {}
 
+  // The organizer is always the user who creates the booking: there is no booking made
+  // on behalf of someone else. The building admin belongs to no company and never books.
+  static organizerOf(actor: BookingActor): OrganizerSnapshot {
+    if (actor.role === 'BUILDING_ADMIN' || actor.companyId === null) {
+      throw new BookingCreateForbiddenError();
+    }
+
+    return { id: actor.id, companyId: actor.companyId };
+  }
+
   static create(input: CreateBookingInput): Booking {
+    const organizer = Booking.organizerOf(input.actor);
     const { slot, title, guestIds } = validateBooking({
-      organizer: input.organizer,
+      organizer,
       room: input.room,
       startTime: input.startTime,
       endTime: input.endTime,
@@ -99,12 +113,12 @@ export class Booking {
     return new Booking({
       id: input.id,
       roomId: input.room.id,
-      organizerId: input.organizer.id,
-      companyId: input.organizer.companyId,
+      organizerId: organizer.id,
+      companyId: organizer.companyId,
       title,
       slot,
-      guestIds,
-      allowGuestsToEdit: input.allowGuestsToEdit,
+      guestIds: frozenCopyOf(guestIds),
+      allowGuestsToEdit: input.allowGuestsToEdit ?? false,
       status: 'CONFIRMED',
       version: 1,
       createdAt: input.now,
@@ -120,7 +134,7 @@ export class Booking {
       companyId: state.companyId,
       title: BookingTitle.create(state.title),
       slot: TimeSlot.create(state.startTime, state.endTime),
-      guestIds: state.guestIds,
+      guestIds: frozenCopyOf(state.guestIds),
       allowGuestsToEdit: state.allowGuestsToEdit,
       status: state.status,
       version: state.version,
@@ -177,7 +191,7 @@ export class Booking {
     this.props.roomId = input.room.id;
     this.props.slot = slot;
     this.props.title = title;
-    this.props.guestIds = guestIds;
+    this.props.guestIds = frozenCopyOf(guestIds);
     this.props.allowGuestsToEdit = changes.allowGuestsToEdit ?? this.props.allowGuestsToEdit;
     this.touch(input.now);
   }
@@ -214,7 +228,7 @@ export class Booking {
       return false;
     }
 
-    this.props.guestIds = this.props.guestIds.filter((guestId) => guestId !== userId);
+    this.props.guestIds = frozenCopyOf(this.props.guestIds.filter((guestId) => guestId !== userId));
     this.touch(now);
 
     return true;
@@ -313,4 +327,10 @@ export class Booking {
   get updatedAt(): Date {
     return this.props.updatedAt;
   }
+}
+
+// The guest list is kept as a frozen copy: whoever passed the array in, or reads it
+// back, holds a different one and cannot change the booking through it.
+function frozenCopyOf(ids: readonly string[]): readonly string[] {
+  return Object.freeze([...ids]);
 }

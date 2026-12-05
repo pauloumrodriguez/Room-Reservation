@@ -41,7 +41,7 @@ function at(time: string): Date {
 function acmeBooking(options: { id: string; start: string; end: string; guestIds?: string[] }) {
   return Booking.create({
     id: options.id,
-    organizer: { id: ACME_ORGANIZER_ID, companyId: ACME_ID },
+    actor: { id: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' },
     room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
     title: 'Weekly sync',
     startTime: at(options.start),
@@ -59,7 +59,7 @@ function acmeBooking(options: { id: string; start: string; end: string; guestIds
 function betaBooking(options: { id: string; start: string; end: string }) {
   return Booking.create({
     id: options.id,
-    organizer: { id: BETA_ORGANIZER_ID, companyId: BETA_ID },
+    actor: { id: BETA_ORGANIZER_ID, companyId: BETA_ID, role: 'EMPLOYEE' },
     room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
     title: 'Beta planning',
     startTime: at(options.start),

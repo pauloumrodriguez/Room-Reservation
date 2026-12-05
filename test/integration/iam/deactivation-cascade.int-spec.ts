@@ -58,7 +58,7 @@ function booking(options: {
 
   return Booking.create({
     id: options.id,
-    organizer: options.organizer,
+    actor: { ...options.organizer, role: 'EMPLOYEE' },
     room: { id: options.roomId ?? MAIN_ROOM_ID, capacity: 8, isActive: true },
     title: 'Weekly sync',
     startTime: new Date(`2026-12-01T${options.start}:00Z`),

@@ -1,5 +1,8 @@
+import { RuleViolationsError } from '../../../shared/domain/rule-violations-error';
 import { RoomHasFutureBookingsError } from './errors/room-has-future-bookings.error';
 import { Room } from './room';
+import { RoomCapacity } from './room-capacity';
+import { RoomName } from './room-name';
 
 const CREATED_AT = new Date('2026-11-30T12:00:00Z');
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -15,6 +18,18 @@ function deactivatedRoom(): Room {
   return room;
 }
 
+function violationCodesOf(action: () => unknown): string[] {
+  try {
+    action();
+  } catch (error) {
+    if (error instanceof RuleViolationsError) {
+      return error.violations.map((violation) => violation.code);
+    }
+    throw error;
+  }
+  return [];
+}
+
 describe('Room.create', () => {
   it('creates an active room with a trimmed name', () => {
     expect(newRoom().toState()).toEqual({
@@ -26,13 +41,41 @@ describe('Room.create', () => {
       updatedAt: CREATED_AT,
     });
   });
+
+  it('refuses a broken name and a broken capacity together', () => {
+    const codes = violationCodesOf(() =>
+      Room.create({ id: 'room-1', name: 'I', capacity: 0, now: CREATED_AT }),
+    );
+
+    expect(codes).toEqual(['INVALID_ROOM_NAME', 'INVALID_ROOM_CAPACITY']);
+  });
+});
+
+describe('Room.validate', () => {
+  it('turns the fields that came into value objects', () => {
+    const fields = Room.validate({ name: ' Jatoba Room ', capacity: 12 });
+
+    expect(fields.name.value).toBe('Jatoba Room');
+    expect(fields.capacity.value).toBe(12);
+  });
+
+  it('leaves out the fields that did not come', () => {
+    expect(Room.validate({ capacity: 12 }).name).toBeUndefined();
+    expect(Room.validate({ name: 'Ipe Room' }).capacity).toBeUndefined();
+  });
+
+  it('reports every broken field at once', () => {
+    const codes = violationCodesOf(() => Room.validate({ name: 'x'.repeat(61), capacity: 101 }));
+
+    expect(codes).toEqual(['INVALID_ROOM_NAME', 'INVALID_ROOM_CAPACITY']);
+  });
 });
 
 describe('Room.rename', () => {
   it('renames the room with a trimmed name', () => {
     const room = newRoom();
 
-    room.rename(' Jatoba Room  ', NOW);
+    room.rename(RoomName.create(' Jatoba Room  '), NOW);
 
     expect(room.toState()).toMatchObject({ name: 'Jatoba Room', updatedAt: NOW });
   });
@@ -42,7 +85,7 @@ describe('Room.changeCapacity', () => {
   it('changes the capacity when no future booking is above it', () => {
     const room = newRoom();
 
-    room.changeCapacity(4, 0, NOW);
+    room.changeCapacity(RoomCapacity.create(4), 0, NOW);
 
     expect(room.toState()).toMatchObject({ capacity: 4, updatedAt: NOW });
   });
@@ -51,7 +94,7 @@ describe('Room.changeCapacity', () => {
     const room = newRoom();
 
     const change = () => {
-      room.changeCapacity(6, 2, NOW);
+      room.changeCapacity(RoomCapacity.create(6), 2, NOW);
     };
 
     expect(change).toThrow(RoomHasFutureBookingsError);
@@ -61,7 +104,7 @@ describe('Room.changeCapacity', () => {
 
   it('speaks of a single booking in the singular', () => {
     expect(() => {
-      newRoom().changeCapacity(2, 1, NOW);
+      newRoom().changeCapacity(RoomCapacity.create(2), 1, NOW);
     }).toThrow('1 future booking has more participants than the new capacity of 2.');
   });
 });

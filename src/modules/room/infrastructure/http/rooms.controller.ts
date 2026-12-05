@@ -22,17 +22,7 @@ import {
   ApiPropertyOptional,
   ApiTags,
 } from '@nestjs/swagger';
-import {
-  IsBoolean,
-  IsInt,
-  IsOptional,
-  IsString,
-  Max,
-  MaxLength,
-  Min,
-  MinLength,
-  ValidateIf,
-} from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, Max, Min, ValidateIf } from 'class-validator';
 
 import { API_PREFIX } from '../../../../configure-app';
 import type { AuthenticatedUser } from '../../../../shared/infrastructure/http/authenticated-user';
@@ -41,7 +31,7 @@ import { ApiProblems } from '../../../../shared/infrastructure/http/openapi/api-
 import { LOCATION_HEADER } from '../../../../shared/infrastructure/http/openapi/response-headers';
 import { RequestValidationError } from '../../../../shared/infrastructure/http/request-validation.error';
 import { Roles } from '../../../../shared/infrastructure/http/roles.decorator';
-import { ToBoolean, ToInteger, Trim } from '../../../../shared/infrastructure/http/transforms';
+import { ToBoolean, ToInteger } from '../../../../shared/infrastructure/http/transforms';
 import { UuidParam } from '../../../../shared/infrastructure/http/uuid-param.decorator';
 import { ActivateRoomCommand } from '../../application/commands/activate-room.command';
 import { ActivateRoomHandler } from '../../application/commands/activate-room.handler';
@@ -60,17 +50,14 @@ import { RoomListResponse, RoomResponse } from './room.responses';
 
 const MAX_CAPACITY = 100;
 
+// The DTOs only check the format. The limits of the name and of the capacity are rules
+// of the room (INVALID_ROOM_NAME, INVALID_ROOM_CAPACITY): 422, not 400.
 class CreateRoomBody {
   @ApiProperty({ minLength: 2, maxLength: 60, example: 'Ipe Room' })
-  @MaxLength(60)
-  @MinLength(2)
   @IsString()
-  @Trim()
   name!: string;
 
   @ApiProperty({ type: 'integer', minimum: 1, maximum: MAX_CAPACITY, example: 8 })
-  @Max(MAX_CAPACITY)
-  @Min(1)
   @IsInt()
   capacity!: number;
 }
@@ -80,16 +67,11 @@ const isPresent = (_body: object, value: unknown): boolean => value !== undefine
 
 class UpdateRoomBody {
   @ApiPropertyOptional({ minLength: 2, maxLength: 60, example: 'Ipe Room' })
-  @MaxLength(60)
-  @MinLength(2)
   @IsString()
-  @Trim()
   @ValidateIf(isPresent)
   name?: string;
 
   @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: MAX_CAPACITY, example: 8 })
-  @Max(MAX_CAPACITY)
-  @Min(1)
   @IsInt()
   @ValidateIf(isPresent)
   capacity?: number;
@@ -131,7 +113,7 @@ export class RoomsController {
   @Roles('BUILDING_ADMIN')
   @ApiOperation({ summary: 'Register a meeting room' })
   @ApiCreatedResponse({ type: RoomResponse, headers: LOCATION_HEADER })
-  @ApiProblems(400, 401, 403, 409)
+  @ApiProblems(400, 401, 403, 409, 422)
   async create(
     @CurrentUser() actor: AuthenticatedUser,
     @Body() body: CreateRoomBody,
@@ -180,7 +162,7 @@ export class RoomsController {
   @Roles('BUILDING_ADMIN')
   @ApiOperation({ summary: 'Rename a room or change its capacity' })
   @ApiOkResponse({ type: RoomResponse })
-  @ApiProblems(400, 401, 403, 404, 409)
+  @ApiProblems(400, 401, 403, 404, 409, 422)
   async update(
     @CurrentUser() actor: AuthenticatedUser,
     @UuidParam('roomId') roomId: string,

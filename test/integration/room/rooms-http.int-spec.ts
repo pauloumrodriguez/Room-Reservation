@@ -127,13 +127,9 @@ describe('Rooms over HTTP', () => {
 
     it.each([
       [{ capacity: 4 }, 'name', 'IS_STRING'],
-      [{ name: ' I ', capacity: 4 }, 'name', 'MIN_LENGTH'],
-      [{ name: 'x'.repeat(61), capacity: 4 }, 'name', 'MAX_LENGTH'],
       [{ name: 'Ipe Room' }, 'capacity', 'IS_INT'],
       [{ name: 'Ipe Room', capacity: '4' }, 'capacity', 'IS_INT'],
       [{ name: 'Ipe Room', capacity: 4.5 }, 'capacity', 'IS_INT'],
-      [{ name: 'Ipe Room', capacity: 0 }, 'capacity', 'MIN'],
-      [{ name: 'Ipe Room', capacity: 101 }, 'capacity', 'MAX'],
       [{ name: 'Ipe Room', capacity: 4, isActive: false }, 'isActive', 'UNKNOWN_FIELD'],
     ])('refuses %j', async (body, field, code) => {
       const response = await post('/api/v1/rooms', buildingAdmin, body);
@@ -141,6 +137,24 @@ describe('Rooms over HTTP', () => {
       expect(response.status).toBe(400);
       expect(response.body).toMatchObject({ code: 'VALIDATION_ERROR', errors: [{ field, code }] });
       expect((response.body as { errors: unknown[] }).errors).toHaveLength(1);
+    });
+
+    // Well-written requests that break a rule of the room: 422, not 400.
+    it.each([
+      [{ name: ' I ', capacity: 4 }, ['INVALID_ROOM_NAME']],
+      [{ name: 'x'.repeat(61), capacity: 4 }, ['INVALID_ROOM_NAME']],
+      [{ name: 'Ipe Room', capacity: 0 }, ['INVALID_ROOM_CAPACITY']],
+      [{ name: 'Ipe Room', capacity: 101 }, ['INVALID_ROOM_CAPACITY']],
+      [{ name: 'I', capacity: 101 }, ['INVALID_ROOM_NAME', 'INVALID_ROOM_CAPACITY']],
+    ])('refuses the rules broken by %j', async (body, codes) => {
+      const response = await post('/api/v1/rooms', buildingAdmin, body);
+
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({ code: 'RULE_VIOLATIONS' });
+      expect(
+        (response.body as { errors: { code: string }[] }).errors.map(({ code }) => code),
+      ).toEqual(codes);
+      expect(await prisma.room.count()).toBe(3);
     });
 
     it('accepts the limits of the name and of the capacity', async () => {
@@ -369,18 +383,30 @@ describe('Rooms over HTTP', () => {
 
     it.each([
       [{ name: null }, 'name', 'IS_STRING'],
-      [{ name: 'I' }, 'name', 'MIN_LENGTH'],
-      [{ name: 'x'.repeat(61) }, 'name', 'MAX_LENGTH'],
       [{ capacity: null }, 'capacity', 'IS_INT'],
       [{ capacity: '6' }, 'capacity', 'IS_INT'],
-      [{ capacity: 0 }, 'capacity', 'MIN'],
-      [{ capacity: 101 }, 'capacity', 'MAX'],
       [{ isActive: false }, 'isActive', 'UNKNOWN_FIELD'],
     ])('refuses %j', async (body, field, code) => {
       const response = await patch(`/api/v1/rooms/${MAIN_ROOM_ID}`, buildingAdmin, body);
 
       expect(response.status).toBe(400);
       expect(response.body).toMatchObject({ code: 'VALIDATION_ERROR', errors: [{ field, code }] });
+    });
+
+    it.each([
+      [{ name: 'I' }, ['INVALID_ROOM_NAME']],
+      [{ name: 'x'.repeat(61) }, ['INVALID_ROOM_NAME']],
+      [{ capacity: 0 }, ['INVALID_ROOM_CAPACITY']],
+      [{ capacity: 101 }, ['INVALID_ROOM_CAPACITY']],
+      [{ name: 'I', capacity: 0 }, ['INVALID_ROOM_NAME', 'INVALID_ROOM_CAPACITY']],
+    ])('refuses the rules broken by %j', async (body, codes) => {
+      const response = await patch(`/api/v1/rooms/${MAIN_ROOM_ID}`, buildingAdmin, body);
+
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({ code: 'RULE_VIOLATIONS' });
+      expect(
+        (response.body as { errors: { code: string }[] }).errors.map(({ code }) => code),
+      ).toEqual(codes);
     });
 
     it('answers 404 for a room that does not exist', async () => {

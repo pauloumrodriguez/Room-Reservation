@@ -4,6 +4,7 @@ import type { CompanyRepository } from '../../domain/company.repository';
 import { CompanyNotFoundError } from '../../domain/errors/company-not-found.error';
 import { ForbiddenActionError } from '../../domain/errors/forbidden-action.error';
 import { User } from '../../domain/user';
+import { Password } from '../../domain/password';
 import { canManage } from '../../domain/user-management';
 import type { UserRepository } from '../../domain/user.repository';
 import { assertCanReachCompany } from '../company-reach';
@@ -36,12 +37,16 @@ export class CreateUserHandler {
       throw new CompanyNotFoundError();
     }
 
+    // The rule of the password is checked before the hash, which only ever sees a
+    // valid one.
+    const password = Password.create(command.data.password);
+
     const user = User.create({
       id: this.ids.generate(),
       companyId,
       name: command.data.name,
       email: command.data.email,
-      passwordHash: await this.passwords.hash(command.data.password),
+      passwordHash: await this.passwords.hash(password.value),
       role,
       now: this.clock.now(),
     });

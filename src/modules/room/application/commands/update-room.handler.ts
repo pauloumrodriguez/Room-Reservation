@@ -1,5 +1,6 @@
 import type { Clock } from '../../../../shared/application/clock';
 import type { UnitOfWork } from '../../../../shared/application/unit-of-work';
+import { Room } from '../../domain/room';
 import type { RoomRepository } from '../../domain/room.repository';
 import { lockRoom } from '../lock-room';
 import type { UpcomingRoomBookings } from '../ports/upcoming-room-bookings';
@@ -16,14 +17,17 @@ export class UpdateRoomHandler {
   ) {}
 
   async execute(command: UpdateRoomCommand): Promise<void> {
-    const { roomId, name, capacity } = command.data;
+    const { roomId } = command.data;
+    // The rules of the fields need no database: a broken field is refused before any
+    // lock or count, with every broken rule in the same answer.
+    const { name, capacity } = Room.validate(command.data);
     const now = this.clock.now();
 
     await this.unitOfWork.run(async () => {
       const room = await lockRoom(this.rooms, roomId);
 
       if (capacity !== undefined) {
-        const overCapacity = await this.bookings.countOverCapacity(roomId, capacity, now);
+        const overCapacity = await this.bookings.countOverCapacity(roomId, capacity.value, now);
         room.changeCapacity(capacity, overCapacity, now);
       }
 

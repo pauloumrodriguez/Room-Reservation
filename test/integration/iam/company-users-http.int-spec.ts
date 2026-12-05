@@ -193,21 +193,32 @@ describe('Company users over HTTP', () => {
         errors: [
           { field: 'name', code: 'MIN_LENGTH' },
           { field: 'email', code: 'IS_EMAIL' },
-          { field: 'password', code: 'MIN_LENGTH' },
           { field: 'role', code: 'IS_IN' },
         ],
       });
     });
 
-    it('refuses a password longer than 128 characters', async () => {
+    // The size of the password is a rule of the domain: 422, and nothing is created.
+    it.each([11, 129])('refuses a password of %d characters', async (length) => {
       const response = await post(ACME_USERS, buildingAdmin, {
         ...newEmployee,
-        password: 'x'.repeat(129),
+        password: 'x'.repeat(length),
         role: 'EMPLOYEE',
       });
 
-      expect(response.status).toBe(400);
-      expect(response.body).toMatchObject({ errors: [{ field: 'password', code: 'MAX_LENGTH' }] });
+      expect(response.status).toBe(422);
+      expect(response.body).toMatchObject({ code: 'INVALID_PASSWORD' });
+      expect(await prisma.user.count({ where: { email: newEmployee.email } })).toBe(0);
+    });
+
+    it.each([12, 128])('accepts a password of %d characters', async (length) => {
+      const response = await post(ACME_USERS, buildingAdmin, {
+        ...newEmployee,
+        password: 'x'.repeat(length),
+        role: 'EMPLOYEE',
+      });
+
+      expect(response.status).toBe(201);
     });
 
     it('is not for employees', async () => {

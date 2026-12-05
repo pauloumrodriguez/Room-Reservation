@@ -2,6 +2,7 @@ import type { Actor } from '../../../../shared/domain/actor';
 import { CompanyNotFoundError } from '../../domain/errors/company-not-found.error';
 import { EmailAlreadyInUseError } from '../../domain/errors/email-already-in-use.error';
 import { ForbiddenActionError } from '../../domain/errors/forbidden-action.error';
+import { InvalidPasswordError } from '../../domain/errors/invalid-password.error';
 import { InMemoryCompanyRepository } from '../../infrastructure/in-memory-company.repository';
 import { InMemoryUserRepository } from '../../infrastructure/in-memory-user.repository';
 import type { PasswordHasher } from '../ports/password-hasher';
@@ -94,6 +95,24 @@ describe('CreateUserHandler', () => {
       handler.execute(command(acmeAdmin, { role: 'COMPANY_ADMIN' })),
     ).rejects.toBeInstanceOf(ForbiddenActionError);
     expect(passwords.hashed).toEqual([]);
+  });
+
+  it('refuses a password of 11 characters without hashing it', async () => {
+    const { users, passwords, handler } = await setup();
+
+    await expect(
+      handler.execute(command(buildingAdmin, { password: 'x'.repeat(11) })),
+    ).rejects.toBeInstanceOf(InvalidPasswordError);
+    expect(passwords.hashed).toEqual([]);
+    expect(await users.findById('acme', 'user-1')).toBeUndefined();
+  });
+
+  it('accepts a password of exactly 12 characters', async () => {
+    const { passwords, handler } = await setup();
+
+    await handler.execute(command(buildingAdmin, { password: 'x'.repeat(12) }));
+
+    expect(passwords.hashed).toEqual(['x'.repeat(12)]);
   });
 
   it('does not let an employee create anyone', async () => {

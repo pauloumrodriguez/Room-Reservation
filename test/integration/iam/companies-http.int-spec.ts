@@ -4,7 +4,7 @@ import type { App } from 'supertest/types';
 
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import type { Actor } from '../../../src/shared/domain/actor';
-import { accessTokenFor, startApp } from '../http-app';
+import { accessTokenFor, NOW, startApp } from '../http-app';
 import {
   ACME_ID,
   ACME_ORGANIZER_ID,
@@ -97,9 +97,8 @@ describe('Companies over HTTP', () => {
         id: expect.stringMatching(UUID) as string,
         name: 'Initech',
         isActive: true,
-        createdAt: expect.any(String) as string,
+        createdAt: NOW.toISOString(),
       });
-      expect(Number.isNaN(Date.parse(company.createdAt))).toBe(false);
       expect(response.headers.location).toBe(`/api/v1/companies/${company.id}`);
 
       const created = await get(response.headers.location ?? '', buildingAdmin);

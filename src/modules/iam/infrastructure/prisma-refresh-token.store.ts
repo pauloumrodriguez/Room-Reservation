@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 
-import type { TenantDatabase } from '../../../shared/infrastructure/database/tenant-database';
+import type {
+  TenantDatabase,
+  TenantTransaction,
+} from '../../../shared/infrastructure/database/tenant-database';
 import type {
   NewRefreshToken,
   RefreshTokenRecord,
@@ -42,6 +45,8 @@ export class PrismaRefreshTokenStore implements RefreshTokenStore {
   // and updates nothing.
   async rotate(currentId: string, next: NewRefreshToken, now: Date): Promise<boolean> {
     return await this.database.anonymousTransaction(async (tx) => {
+      await lockFamily(tx, next.familyId);
+
       const { count } = await tx.refreshToken.updateMany({
         where: { id: currentId, usedAt: null, revokedAt: null },
         data: { usedAt: now },
@@ -58,12 +63,14 @@ export class PrismaRefreshTokenStore implements RefreshTokenStore {
   }
 
   async revokeFamily(familyId: string, now: Date): Promise<void> {
-    await this.database.anonymousTransaction((tx) =>
-      tx.refreshToken.updateMany({
+    await this.database.anonymousTransaction(async (tx) => {
+      await lockFamily(tx, familyId);
+
+      await tx.refreshToken.updateMany({
         where: { familyId, revokedAt: null },
         data: { revokedAt: now },
-      }),
-    );
+      });
+    });
   }
 
   // Runs as the caller, unlike the methods above: deactivating someone happens inside
@@ -76,6 +83,15 @@ export class PrismaRefreshTokenStore implements RefreshTokenStore {
       }),
     );
   }
+}
+
+// One rotation or revocation of a family at a time. A revocation that comes during a
+// rotation waits, and its UPDATE, which starts after the wait, sees the token the
+// rotation added: a token rotated at the moment a copy is caught cannot survive. The
+// lock is transaction-scoped and keyed by the family, so other sessions never wait.
+async function lockFamily(tx: TenantTransaction, familyId: string): Promise<void> {
+  await tx.$executeRaw`
+    SELECT pg_advisory_xact_lock(hashtextextended('refresh_tokens:' || ${familyId}, 0))`;
 }
 
 function toRow(token: NewRefreshToken) {

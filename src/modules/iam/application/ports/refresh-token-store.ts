@@ -25,6 +25,8 @@ export interface RefreshTokenStore {
   // false, saving nothing, when the current token was already used or revoked, as
   // when two requests race with the same token.
   rotate(currentId: string, next: NewRefreshToken, now: Date): Promise<boolean>;
+  // Revokes every open token of the family, the one a rotation in progress adds
+  // included: rotations and revocations of the same family never overlap.
   revokeFamily(familyId: string, now: Date): Promise<void>;
   // Ends every session of the users, as when they or their company are deactivated.
   revokeAllOfUsers(userIds: readonly string[], now: Date): Promise<void>;

@@ -7,6 +7,7 @@ import type { Actor } from '../../../src/shared/domain/actor';
 import { insertBookings } from '../booking-rows';
 import { accessTokenFor, startApp } from '../http-app';
 import {
+  ACME_ADMIN_ID,
   ACME_GUEST_ID,
   ACME_ID,
   ACME_ORGANIZER_ID,
@@ -21,7 +22,6 @@ import {
 } from '../seed';
 import { clearDatabase, connect } from '../test-database';
 
-const ACME_ADMIN_ID = '20000000-0000-4000-8000-000000000007';
 const UNKNOWN_ID = '40000000-0000-4000-8000-000000000099';
 const FABIO_ID = '20000000-0000-4000-8000-000000000008';
 const GABI_ID = '20000000-0000-4000-8000-000000000009';

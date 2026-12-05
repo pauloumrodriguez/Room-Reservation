@@ -7,6 +7,7 @@ import {
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import {
   ACME_ADMIN,
+  ACME_ADMIN_ID,
   ACME_EMPLOYEE,
   ACME_FORMER_EMPLOYEE_ID,
   ACME_GUEST_ID,
@@ -64,7 +65,7 @@ describe('PrismaUserReader', () => {
     );
 
     expect(idsOf(first.items)).toEqual([ACME_ORGANIZER_ID, ACME_GUEST_ID, ACME_OTHER_GUEST_ID]);
-    expect(idsOf(second.items)).toEqual([ACME_FORMER_EMPLOYEE_ID]);
+    expect(idsOf(second.items)).toEqual([ACME_FORMER_EMPLOYEE_ID, ACME_ADMIN_ID]);
     expect(second.nextAfterId).toBeNull();
   });
 

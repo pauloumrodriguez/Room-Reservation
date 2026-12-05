@@ -3,12 +3,20 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { UnitOfWork } from '../../application/unit-of-work';
 import type { Prisma, PrismaClient } from '../../../generated/prisma/client';
 import { CompanyOutOfReachError } from './company-out-of-reach.error';
-import type { TenantContext } from './tenant-context';
+import { InactiveActorError } from './inactive-actor.error';
+import type { Tenant, TenantContext } from './tenant-context';
 
 export type TenantTransaction = Prisma.TransactionClient;
 
+// What a transaction records about who is calling. Login and refresh have no caller yet,
+// and no company or role for RLS to match.
+type Session = Omit<Tenant, 'role'> & { role: Tenant['role'] | null };
+
+const ANONYMOUS: Session = { userId: null, companyId: null, role: null };
+
 // Every query of the API goes through here. Each transaction starts by switching to
-// the app_user role and recording the tenant, so the RLS policies filter every row.
+// the app_user role and recording the tenant, so the RLS policies filter every row,
+// and by locking the caller and their company, so a deactivated one goes no further.
 // The third argument of set_config (true) scopes the values to this transaction:
 // the pooled connection goes back clean, ready for a request from another company.
 export class TenantDatabase implements UnitOfWork {
@@ -28,9 +36,7 @@ export class TenantDatabase implements UnitOfWork {
       return await work(open);
     }
 
-    const tenant = this.context.current();
-
-    return await this.start(tenant.companyId ?? '', tenant.role, work);
+    return await this.start(this.context.current(), work);
   }
 
   // One transaction with the caller's own tenant. Every repository called inside the
@@ -43,7 +49,7 @@ export class TenantDatabase implements UnitOfWork {
   // company and no user: the only ways in are the SECURITY DEFINER functions made for
   // authentication and the refresh_tokens table.
   async anonymousTransaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
-    return await this.start('', '', work);
+    return await this.start(ANONYMOUS, work);
   }
 
   // One transaction inside the given company, with the caller's role. The bookings
@@ -57,22 +63,42 @@ export class TenantDatabase implements UnitOfWork {
       throw new CompanyOutOfReachError();
     }
 
-    return await this.start(companyId, tenant.role, () => work());
+    return await this.start({ ...tenant, companyId }, () => work());
   }
 
   private async start<T>(
-    companyId: string,
-    role: string,
+    session: Session,
     work: (tx: TenantTransaction) => Promise<T>,
   ): Promise<T> {
     return await this.prisma.$transaction(async (tx) => {
-      // set_config('role', ...) is SET LOCAL ROLE in function form: one round trip for all three.
-      await tx.$executeRaw`
-        SELECT set_config('role', 'app_user', true),
-               set_config('app.company_id', ${companyId}, true),
-               set_config('app.role', ${role}, true)`;
+      await this.enter(tx, session);
 
       return await this.openTransaction.run(tx, () => work(tx));
     });
+  }
+
+  // set_config('role', ...) is SET LOCAL ROLE in function form. With a caller, the same
+  // round trip records the tenant and then locks and checks the caller: the CTE runs
+  // first, so app_lock_actor() already sees the values it reads.
+  private async enter(tx: TenantTransaction, { userId, companyId, role }: Session): Promise<void> {
+    if (userId === null) {
+      await tx.$executeRaw`
+        SELECT set_config('role', 'app_user', true),
+               set_config('app.company_id', ${companyId ?? ''}, true),
+               set_config('app.role', ${role ?? ''}, true)`;
+      return;
+    }
+
+    const [caller] = await tx.$queryRaw<{ active: boolean }[]>`
+      WITH tenant AS MATERIALIZED (
+        SELECT set_config('role', 'app_user', true),
+               set_config('app.company_id', ${companyId ?? ''}, true),
+               set_config('app.role', ${role ?? ''}, true),
+               set_config('app.user_id', ${userId}, true))
+      SELECT app_lock_actor() AS active FROM tenant`;
+
+    if (caller?.active !== true) {
+      throw new InactiveActorError();
+    }
   }
 }

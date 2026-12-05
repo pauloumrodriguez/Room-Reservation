@@ -1,8 +1,8 @@
 import { MissingTenantContextError } from './missing-tenant-context.error';
 import { TenantContext, type Tenant } from './tenant-context';
 
-const ACME: Tenant = { companyId: 'company-acme', role: 'EMPLOYEE' };
-const BETA: Tenant = { companyId: 'company-beta', role: 'COMPANY_ADMIN' };
+const ACME: Tenant = { userId: 'user-ana', companyId: 'company-acme', role: 'EMPLOYEE' };
+const BETA: Tenant = { userId: 'user-eva', companyId: 'company-beta', role: 'COMPANY_ADMIN' };
 
 describe('TenantContext', () => {
   let context: TenantContext;

@@ -15,6 +15,7 @@ import { TenantContext } from '../../../src/shared/infrastructure/database/tenan
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import {
   ACME_ADMIN,
+  ACME_ADMIN_ID,
   ACME_EMPLOYEE,
   ACME_GUEST_ID,
   ACME_ID,
@@ -40,11 +41,7 @@ const ANA_STARTED = '40000000-0000-4000-8000-000000000003';
 const BETA_UPCOMING = '40000000-0000-4000-8000-000000000004';
 
 const buildingAdmin: Actor = { id: BUILDING_ADMIN_ID, companyId: null, role: 'BUILDING_ADMIN' };
-const acmeAdmin: Actor = {
-  id: '20000000-0000-4000-8000-000000000011',
-  companyId: ACME_ID,
-  role: 'COMPANY_ADMIN',
-};
+const acmeAdmin: Actor = { id: ACME_ADMIN_ID, companyId: ACME_ID, role: 'COMPANY_ADMIN' };
 
 function booking(options: {
   id: string;
@@ -249,7 +246,7 @@ describe('Deactivation cascades', () => {
       });
       await expect(
         prisma.user.count({ where: { companyId: ACME_ID, isActive: true } }),
-      ).resolves.toBe(3);
+      ).resolves.toBe(4);
       await expect(revokedAt(ACME_ORGANIZER_ID)).resolves.toBeNull();
       await expect(statusOf(ANA_UPCOMING)).resolves.toMatchObject({
         status: 'CONFIRMED',

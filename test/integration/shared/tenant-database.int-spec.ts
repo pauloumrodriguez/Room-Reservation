@@ -1,21 +1,35 @@
-import type { PrismaClient } from '../../../src/generated/prisma/client';
+import type { Prisma, PrismaClient } from '../../../src/generated/prisma/client';
 import { CompanyOutOfReachError } from '../../../src/shared/infrastructure/database/company-out-of-reach.error';
+import { InactiveActorError } from '../../../src/shared/infrastructure/database/inactive-actor.error';
 import { MissingTenantContextError } from '../../../src/shared/infrastructure/database/missing-tenant-context.error';
-import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
+import {
+  TenantContext,
+  type Tenant,
+} from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import {
   ACME_ADMIN,
+  ACME_ADMIN_ID,
   ACME_EMPLOYEE,
+  ACME_FORMER_EMPLOYEE_ID,
   ACME_ID,
+  ACME_ORGANIZER_ID,
   BETA_ID,
+  BETA_ORGANIZER_ID,
   BUILDING_ADMIN,
+  BUILDING_ADMIN_ID,
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
 import { clearDatabase, connect } from '../test-database';
+import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
+
+const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
+const DEACTIVATED_AT = new Date('2030-06-01T12:00:00Z');
 
 interface SessionInfo {
   currentUser: string;
+  userId: string | null;
   companyId: string | null;
   role: string | null;
 }
@@ -45,6 +59,7 @@ describe('TenantDatabase', () => {
   const readSession = (client: Pick<PrismaClient, '$queryRaw'>): Promise<SessionInfo[]> =>
     client.$queryRaw<SessionInfo[]>`
       SELECT current_user AS "currentUser",
+             app_user_id()::text AS "userId",
              app_company_id()::text AS "companyId",
              app_role() AS "role"`;
 
@@ -53,7 +68,9 @@ describe('TenantDatabase', () => {
       database.transaction((tx) => readSession(tx)),
     );
 
-    expect(session).toEqual([{ currentUser: 'app_user', companyId: ACME_ID, role: 'EMPLOYEE' }]);
+    expect(session).toEqual([
+      { currentUser: 'app_user', userId: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' },
+    ]);
   });
 
   it('records no company for the BUILDING_ADMIN', async () => {
@@ -61,7 +78,14 @@ describe('TenantDatabase', () => {
       database.transaction((tx) => readSession(tx)),
     );
 
-    expect(session).toEqual([{ currentUser: 'app_user', companyId: null, role: 'BUILDING_ADMIN' }]);
+    expect(session).toEqual([
+      {
+        currentUser: 'app_user',
+        userId: BUILDING_ADMIN_ID,
+        companyId: null,
+        role: 'BUILDING_ADMIN',
+      },
+    ]);
   });
 
   it('refuses to run without a tenant in the context', async () => {
@@ -75,7 +99,9 @@ describe('TenantDatabase', () => {
 
     const session = await readSession(prisma);
 
-    expect(session).toEqual([{ currentUser: 'postgres', companyId: null, role: null }]);
+    expect(session).toEqual([
+      { currentUser: 'postgres', userId: null, companyId: null, role: null },
+    ]);
   });
 
   it('lets Row-Level Security hide the other companies', async () => {
@@ -91,7 +117,9 @@ describe('TenantDatabase', () => {
       database.anonymousTransaction((tx) => readSession(tx)),
     );
 
-    expect(session).toEqual([{ currentUser: 'app_user', companyId: null, role: null }]);
+    expect(session).toEqual([
+      { currentUser: 'app_user', userId: null, companyId: null, role: null },
+    ]);
   });
 
   it('lets anonymous work see no company and no user', async () => {
@@ -113,6 +141,167 @@ describe('TenantDatabase', () => {
     expect(companies).toEqual([{ name: 'Acme' }, { name: 'Beta' }]);
   });
 
+  describe('the caller', () => {
+    // Arrange and assert through a pool of their own: the pool under test has a single
+    // connection, which a transaction held open keeps busy.
+    let admin: PrismaClient;
+
+    beforeAll(() => {
+      admin = connect({ maxConnections: 2 });
+    });
+
+    afterAll(async () => {
+      await admin.$disconnect();
+    });
+
+    // Async functions, so the update starts when called: a Prisma query waits for an await.
+    const deactivateUser = async (id: string): Promise<void> => {
+      await admin.user.update({
+        where: { id },
+        data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
+      });
+    };
+
+    const deactivateCompany = async (id: string): Promise<void> => {
+      await admin.company.update({
+        where: { id },
+        data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
+      });
+    };
+
+    const transactionOf = (tenant: Tenant) =>
+      context.run(tenant, () => database.transaction((tx) => readSession(tx)));
+
+    it('refuses a caller deactivated after the access token was issued, before the work runs', async () => {
+      await deactivateUser(ACME_ORGANIZER_ID);
+      const work = jest.fn(() => Promise.resolve());
+
+      await expect(
+        context.run(ACME_EMPLOYEE, () => database.transaction(work)),
+      ).rejects.toBeInstanceOf(InactiveActorError);
+      expect(work).not.toHaveBeenCalled();
+    });
+
+    it('refuses a caller whose company was deactivated', async () => {
+      await deactivateCompany(ACME_ID);
+
+      await expect(transactionOf(ACME_EMPLOYEE)).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it('refuses a deactivated BUILDING_ADMIN, inside a company too', async () => {
+      await deactivateUser(BUILDING_ADMIN_ID);
+
+      await expect(
+        context.run(BUILDING_ADMIN, () =>
+          database.runInCompany(ACME_ID, () => database.transaction((tx) => readSession(tx))),
+        ),
+      ).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it.each<[string, Tenant]>([
+      ['a user who does not exist', { ...ACME_EMPLOYEE, userId: UNKNOWN_USER_ID }],
+      ['a user who was already inactive', { ...ACME_EMPLOYEE, userId: ACME_FORMER_EMPLOYEE_ID }],
+      ['a user of another company', { ...ACME_EMPLOYEE, userId: BETA_ORGANIZER_ID }],
+      ['a role the user does not have', { ...ACME_EMPLOYEE, role: 'COMPANY_ADMIN' }],
+      ['a company the user does not belong to', { ...ACME_EMPLOYEE, companyId: BETA_ID }],
+      ['the BUILDING_ADMIN role for an employee', { ...BUILDING_ADMIN, userId: ACME_ORGANIZER_ID }],
+    ])('refuses a tenant that names %s', async (_case, tenant) => {
+      await expect(transactionOf(tenant)).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it('lets the scripts of the operator run with no caller', async () => {
+      const session = await transactionOf({ ...BUILDING_ADMIN, userId: null });
+
+      expect(session).toEqual([
+        { currentUser: 'app_user', userId: null, companyId: null, role: 'BUILDING_ADMIN' },
+      ]);
+    });
+
+    it('makes a deactivation wait for the transactions of the caller in progress', async () => {
+      const workDone = gate();
+      let started = false;
+
+      const work = context.run(ACME_EMPLOYEE, () =>
+        database.transaction(async () => {
+          started = true;
+          await workDone.opened;
+        }),
+      );
+      await waitUntil(() => started);
+
+      const deactivation = deactivateUser(ACME_ORGANIZER_ID);
+      await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+
+      workDone.open();
+      await work;
+      await deactivation;
+
+      await expect(transactionOf(ACME_EMPLOYEE)).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it('makes a company deactivation wait for the transactions of its people in progress', async () => {
+      const workDone = gate();
+      let started = false;
+
+      const work = context.run(ACME_EMPLOYEE, () =>
+        database.transaction(async () => {
+          started = true;
+          await workDone.opened;
+        }),
+      );
+      await waitUntil(() => started);
+
+      const deactivation = deactivateCompany(ACME_ID);
+      await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+
+      workDone.open();
+      await work;
+      await deactivation;
+
+      await expect(transactionOf(ACME_EMPLOYEE)).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it.each<[string, (tx: Prisma.TransactionClient) => Promise<unknown>]>([
+      [
+        'the caller',
+        (tx) =>
+          tx.user.update({
+            where: { id: ACME_ORGANIZER_ID },
+            data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
+          }),
+      ],
+      [
+        'their company',
+        (tx) =>
+          tx.company.update({
+            where: { id: ACME_ID },
+            data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
+          }),
+      ],
+    ])(
+      'waits for a deactivation of %s in progress, then refuses the caller',
+      async (_case, deactivate) => {
+        const deactivationDone = gate();
+        let deactivated = false;
+
+        const deactivation = admin.$transaction(async (tx) => {
+          await deactivate(tx);
+          deactivated = true;
+          await deactivationDone.opened;
+        });
+        await waitUntil(() => deactivated);
+
+        const refused = transactionOf(ACME_EMPLOYEE).catch((error: unknown) => error);
+        await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+
+        deactivationDone.open();
+        await deactivation;
+
+        await expect(refused).resolves.toBeInstanceOf(InactiveActorError);
+      },
+    );
+  });
+
   describe('runInCompany', () => {
     const renameAcme = (name: string) =>
       database.transaction((tx) => tx.company.update({ where: { id: ACME_ID }, data: { name } }));
@@ -126,7 +315,12 @@ describe('TenantDatabase', () => {
       );
 
       expect(session).toEqual([
-        { currentUser: 'app_user', companyId: BETA_ID, role: 'BUILDING_ADMIN' },
+        {
+          currentUser: 'app_user',
+          userId: BUILDING_ADMIN_ID,
+          companyId: BETA_ID,
+          role: 'BUILDING_ADMIN',
+        },
       ]);
     });
 
@@ -136,7 +330,12 @@ describe('TenantDatabase', () => {
       );
 
       expect(session).toEqual([
-        { currentUser: 'app_user', companyId: ACME_ID, role: 'COMPANY_ADMIN' },
+        {
+          currentUser: 'app_user',
+          userId: ACME_ADMIN_ID,
+          companyId: ACME_ID,
+          role: 'COMPANY_ADMIN',
+        },
       ]);
     });
 
@@ -187,7 +386,12 @@ describe('TenantDatabase', () => {
       );
 
       expect(session).toEqual([
-        { currentUser: 'app_user', companyId: null, role: 'BUILDING_ADMIN' },
+        {
+          currentUser: 'app_user',
+          userId: BUILDING_ADMIN_ID,
+          companyId: null,
+          role: 'BUILDING_ADMIN',
+        },
       ]);
     });
 

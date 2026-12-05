@@ -10,17 +10,37 @@ export const ACME_OTHER_GUEST_ID = '20000000-0000-4000-8000-000000000003';
 export const ACME_FORMER_EMPLOYEE_ID = '20000000-0000-4000-8000-000000000004';
 export const BETA_ORGANIZER_ID = '20000000-0000-4000-8000-000000000005';
 export const BUILDING_ADMIN_ID = '20000000-0000-4000-8000-000000000006';
+export const ACME_ADMIN_ID = '20000000-0000-4000-8000-000000000007';
 
 export const MAIN_ROOM_ID = '30000000-0000-4000-8000-000000000001';
 export const SMALL_ROOM_ID = '30000000-0000-4000-8000-000000000002';
 export const CLOSED_ROOM_ID = '30000000-0000-4000-8000-000000000003';
 
-export const ACME_EMPLOYEE: Tenant = { companyId: ACME_ID, role: 'EMPLOYEE' };
-export const BETA_EMPLOYEE: Tenant = { companyId: BETA_ID, role: 'EMPLOYEE' };
-export const ACME_ADMIN: Tenant = { companyId: ACME_ID, role: 'COMPANY_ADMIN' };
-export const BUILDING_ADMIN: Tenant = { companyId: null, role: 'BUILDING_ADMIN' };
+// The callers of the tests are seeded people: every tenant transaction checks that its
+// caller still exists and is active, with the role and the company the tenant claims.
+export const ACME_EMPLOYEE: Tenant = {
+  userId: ACME_ORGANIZER_ID,
+  companyId: ACME_ID,
+  role: 'EMPLOYEE',
+};
+export const BETA_EMPLOYEE: Tenant = {
+  userId: BETA_ORGANIZER_ID,
+  companyId: BETA_ID,
+  role: 'EMPLOYEE',
+};
+export const ACME_ADMIN: Tenant = {
+  userId: ACME_ADMIN_ID,
+  companyId: ACME_ID,
+  role: 'COMPANY_ADMIN',
+};
+export const BUILDING_ADMIN: Tenant = {
+  userId: BUILDING_ADMIN_ID,
+  companyId: null,
+  role: 'BUILDING_ADMIN',
+};
 
-// Two companies, their people and three rooms. Written as the superuser, so RLS does not apply.
+// Two companies, their people (Alice is the admin of Acme) and three rooms. Written as
+// the superuser, so RLS does not apply.
 export async function seedBuilding(prisma: PrismaClient): Promise<void> {
   await prisma.company.createMany({
     data: [
@@ -47,6 +67,7 @@ export async function seedBuilding(prisma: PrismaClient): Promise<void> {
       { ...user(ACME_FORMER_EMPLOYEE_ID, ACME_ID, 'Davi Acme'), isActive: false, deactivatedAt },
       user(BETA_ORGANIZER_ID, BETA_ID, 'Eva Beta'),
       user(BUILDING_ADMIN_ID, null, 'Building Admin'),
+      { ...user(ACME_ADMIN_ID, ACME_ID, 'Alice Admin'), role: 'COMPANY_ADMIN' as const },
     ],
   });
 

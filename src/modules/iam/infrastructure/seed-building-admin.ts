@@ -25,7 +25,8 @@ export async function seedBuildingAdmin(
   admin: BuildingAdminInput,
   { database, context, passwords, ids }: SeedDependencies,
 ): Promise<SeedResult> {
-  const tenant = { companyId: null, role: 'BUILDING_ADMIN' as const };
+  // No caller to check: the operator runs this script, before any account exists.
+  const tenant = { userId: null, companyId: null, role: 'BUILDING_ADMIN' as const };
 
   return await context.run(tenant, () =>
     database.transaction(async (tx) => {

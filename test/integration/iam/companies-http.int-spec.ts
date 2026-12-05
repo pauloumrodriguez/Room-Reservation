@@ -6,6 +6,7 @@ import type { PrismaClient } from '../../../src/generated/prisma/client';
 import type { Actor } from '../../../src/shared/domain/actor';
 import { accessTokenFor, NOW, startApp } from '../http-app';
 import {
+  ACME_ADMIN_ID,
   ACME_ID,
   ACME_ORGANIZER_ID,
   BETA_ID,
@@ -16,7 +17,6 @@ import {
 } from '../seed';
 import { clearDatabase, connect } from '../test-database';
 
-const ACME_ADMIN_ID = '20000000-0000-4000-8000-000000000007';
 const UNKNOWN_ID = '10000000-0000-4000-8000-000000000099';
 const ANA_BOOKING_ID = '40000000-0000-4000-8000-000000000001';
 const ANA_SESSION_ID = '50000000-0000-4000-8000-000000000001';
@@ -56,16 +56,6 @@ describe('Companies over HTTP', () => {
   beforeEach(async () => {
     await clearDatabase(prisma);
     await seedBuilding(prisma);
-    await prisma.user.create({
-      data: {
-        id: ACME_ADMIN_ID,
-        companyId: ACME_ID,
-        name: 'Alice Admin',
-        email: 'alice.admin@example.com',
-        passwordHash: 'not-a-real-hash',
-        role: 'COMPANY_ADMIN',
-      },
-    });
   });
 
   afterAll(async () => {

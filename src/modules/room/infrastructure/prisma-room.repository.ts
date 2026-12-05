@@ -22,6 +22,7 @@ const ERROR_BY_CHECK: Readonly<Record<string, () => Error>> = {
   rooms_name_ck: () => new InvalidRoomNameError(),
   rooms_capacity_ck: () => new InvalidRoomCapacityError(),
 };
+const CHECKS = Object.keys(ERROR_BY_CHECK);
 
 export class PrismaRoomRepository implements RoomRepository {
   constructor(private readonly database: TenantDatabase) {}
@@ -62,7 +63,7 @@ export class PrismaRoomRepository implements RoomRepository {
         throw new RoomNameAlreadyInUseError();
       }
 
-      const check = ERROR_BY_CHECK[violatedCheckConstraint(error) ?? ''];
+      const check = ERROR_BY_CHECK[violatedCheckConstraint(error, CHECKS) ?? ''];
 
       if (check !== undefined) {
         throw check();

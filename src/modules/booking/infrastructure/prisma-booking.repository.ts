@@ -12,8 +12,21 @@ import { Booking, type BookingState } from '../domain/booking';
 import type { BookingRepository } from '../domain/booking.repository';
 import { BookingConflictError } from '../domain/errors/booking-conflict.error';
 import { ConcurrentModificationError } from '../domain/errors/concurrent-modification.error';
+import { BookingTooShortError } from '../domain/errors/booking-too-short.error';
 import { InvalidBookingTitleError } from '../domain/errors/invalid-booking-title.error';
+import { InvalidTimeGranularityError } from '../domain/errors/invalid-time-granularity.error';
 import type { TimeSlot } from '../domain/time-slot';
+
+// The CHECK constraints keep the same rules as BookingTitle and TimeSlot, which counts an
+// end before the start as too short. One of them failing means a booking skipped the
+// domain: it answers as the rule it breaks, not as a 500.
+const ERROR_BY_CHECK: Readonly<Record<string, () => Error>> = {
+  bookings_title_ck: () => new InvalidBookingTitleError(),
+  bookings_time_order_ck: () => new BookingTooShortError(),
+  bookings_min_duration_ck: () => new BookingTooShortError(),
+  bookings_grid_ck: () => new InvalidTimeGranularityError(),
+};
+const CHECKS = Object.keys(ERROR_BY_CHECK);
 
 export class PrismaBookingRepository implements BookingRepository {
   constructor(private readonly database: TenantDatabase) {}
@@ -33,10 +46,10 @@ export class PrismaBookingRepository implements BookingRepository {
         throw new BookingConflictError();
       }
 
-      // BookingTitle counts like the CHECK, so this only happens if a title skipped
-      // the domain. It answers as the rule it breaks, not as a 500.
-      if (violatedCheckConstraint(error) === 'bookings_title_ck') {
-        throw new InvalidBookingTitleError();
+      const check = ERROR_BY_CHECK[violatedCheckConstraint(error, CHECKS) ?? ''];
+
+      if (check !== undefined) {
+        throw check();
       }
 
       throw error;

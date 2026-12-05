@@ -31,16 +31,24 @@ export function violatedUniqueIndex(error: unknown): string | undefined {
   return typeof constraint.index === 'string' ? constraint.index : undefined;
 }
 
-// Which CHECK constraint refused a row, such as rooms_name_ck. For a CHECK the driver
-// adapter keeps no constraint field, only the message, which names it in quotes.
-export function violatedCheckConstraint(error: unknown): string | undefined {
+// Which of the given CHECK constraints refused a row, such as rooms_name_ck. For a
+// CHECK the driver adapter keeps no constraint field, only the message, written in the
+// language of the server (lc_messages). Its wording and its quotes change with that
+// language, the name of the constraint does not, so the name is searched for as a
+// whole word instead of being parsed out of an English sentence.
+export function violatedCheckConstraint<Name extends string>(
+  error: unknown,
+  names: readonly Name[],
+): Name | undefined {
   const cause = driverCauseOf(error);
 
   if (cause?.originalCode !== CHECK_VIOLATION || typeof cause.originalMessage !== 'string') {
     return undefined;
   }
 
-  return /violates check constraint "([^"]+)"/.exec(cause.originalMessage)?.[1];
+  const words = new Set(cause.originalMessage.split(/[^A-Za-z0-9_]+/));
+
+  return names.find((name) => words.has(name));
 }
 
 function driverCauseOf(error: unknown): Record<string, unknown> | undefined {

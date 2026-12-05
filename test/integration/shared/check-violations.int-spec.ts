@@ -1,6 +1,8 @@
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { Booking } from '../../../src/modules/booking/domain/booking';
+import { BookingTooShortError } from '../../../src/modules/booking/domain/errors/booking-too-short.error';
 import { InvalidBookingTitleError } from '../../../src/modules/booking/domain/errors/invalid-booking-title.error';
+import { InvalidTimeGranularityError } from '../../../src/modules/booking/domain/errors/invalid-time-granularity.error';
 import { PrismaBookingRepository } from '../../../src/modules/booking/infrastructure/prisma-booking.repository';
 import { InvalidRoomCapacityError } from '../../../src/modules/room/domain/errors/invalid-room-capacity.error';
 import { InvalidRoomNameError } from '../../../src/modules/room/domain/errors/invalid-room-name.error';
@@ -74,37 +76,73 @@ describe('CHECK violations', () => {
   });
 
   describe('of a booking', () => {
-    // No title can break bookings_title_ck after the domain, so the test narrows the
-    // CHECK for a moment to see how its violation is answered.
-    beforeEach(async () => {
-      await prisma.$executeRawUnsafe(`
-        ALTER TABLE bookings DROP CONSTRAINT bookings_title_ck,
-          ADD CONSTRAINT bookings_title_ck CHECK (char_length(btrim(title)) BETWEEN 3 AND 10)`);
-    });
+    const BOOKING_CHECKS = {
+      bookings_title_ck: 'char_length(btrim(title)) BETWEEN 3 AND 100',
+      bookings_time_order_ck: 'end_time > start_time',
+      bookings_min_duration_ck: "end_time - start_time >= interval '30 minutes'",
+      bookings_grid_ck:
+        'extract(epoch FROM start_time)::bigint % 900 = 0 AND extract(epoch FROM end_time)::bigint % 900 = 0',
+    };
+    type BookingCheck = keyof typeof BOOKING_CHECKS;
 
-    afterEach(async () => {
-      await prisma.$executeRawUnsafe(`
-        ALTER TABLE bookings DROP CONSTRAINT bookings_title_ck,
-          ADD CONSTRAINT bookings_title_ck CHECK (char_length(btrim(title)) BETWEEN 3 AND 100)`);
-    });
+    const replaceCheck = async (name: BookingCheck, definition: string) => {
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE bookings DROP CONSTRAINT ${name}, ADD CONSTRAINT ${name} CHECK (${definition})`,
+      );
+    };
 
-    it('answers bookings_title_ck as INVALID_BOOKING_TITLE', async () => {
-      const booking = Booking.create({
+    const bookingAt = (start: string, end: string, title = 'Planning') =>
+      Booking.create({
         id: '40000000-0000-4000-8000-000000000001',
         actor: { id: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' },
         room: { id: MAIN_ROOM_ID, capacity: 8, isActive: true },
-        title: 'A title longer than ten characters',
-        startTime: new Date('2026-12-01T14:00:00Z'),
-        endTime: new Date('2026-12-01T15:00:00Z'),
+        title,
+        startTime: new Date(start),
+        endTime: new Date(end),
         guestIds: [],
         guestCandidates: [],
         now: NOW,
       });
-      const bookings = new PrismaBookingRepository(database);
 
-      await expect(
-        context.run(ACME_EMPLOYEE, () => database.run(() => bookings.save(booking))),
-      ).rejects.toBeInstanceOf(InvalidBookingTitleError);
+    // No booking can break these CHECKs after the domain, so each test narrows one of
+    // them for a moment to see how its violation is answered.
+    it.each([
+      {
+        check: 'bookings_title_ck' as const,
+        narrowed: 'char_length(btrim(title)) BETWEEN 3 AND 10',
+        booking: () =>
+          bookingAt('2026-12-01T14:00:00Z', '2026-12-01T15:00:00Z', 'A title longer than ten'),
+        error: InvalidBookingTitleError,
+      },
+      {
+        check: 'bookings_time_order_ck' as const,
+        narrowed: "end_time > start_time + interval '1 hour'",
+        booking: () => bookingAt('2026-12-01T14:00:00Z', '2026-12-01T15:00:00Z'),
+        error: BookingTooShortError,
+      },
+      {
+        check: 'bookings_min_duration_ck' as const,
+        narrowed: "end_time - start_time >= interval '2 hours'",
+        booking: () => bookingAt('2026-12-01T14:00:00Z', '2026-12-01T15:00:00Z'),
+        error: BookingTooShortError,
+      },
+      {
+        check: 'bookings_grid_ck' as const,
+        narrowed: 'extract(epoch FROM start_time)::bigint % 3600 = 0',
+        booking: () => bookingAt('2026-12-01T14:15:00Z', '2026-12-01T15:15:00Z'),
+        error: InvalidTimeGranularityError,
+      },
+    ])('answers $check as $error.name', async ({ check, narrowed, booking, error }) => {
+      const bookings = new PrismaBookingRepository(database);
+      await replaceCheck(check, narrowed);
+
+      try {
+        await expect(
+          context.run(ACME_EMPLOYEE, () => database.run(() => bookings.save(booking()))),
+        ).rejects.toBeInstanceOf(error);
+      } finally {
+        await replaceCheck(check, BOOKING_CHECKS[check]);
+      }
     });
   });
 });

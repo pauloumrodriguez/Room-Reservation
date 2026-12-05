@@ -101,6 +101,14 @@ describe('Booking.create', () => {
       );
     });
 
+    it('refuses the building admin even with a company, by the role alone', () => {
+      const withCompany: BookingActor = { ...buildingAdmin, companyId: 'company-1' };
+
+      expect(() => Booking.create(validInput({ actor: withCompany }))).toThrow(
+        BookingCreateForbiddenError,
+      );
+    });
+
     it('refuses an actor with no company, whatever the role says', () => {
       expect(() =>
         Booking.create(validInput({ actor: { id: 'x', companyId: null, role: 'EMPLOYEE' } })),

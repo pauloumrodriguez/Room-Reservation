@@ -1,6 +1,8 @@
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { CreateBookingCommand } from '../../../src/modules/booking/application/commands/create-booking.command';
 import { CreateBookingHandler } from '../../../src/modules/booking/application/commands/create-booking.handler';
+import { UpdateBookingCommand } from '../../../src/modules/booking/application/commands/update-booking.command';
+import { UpdateBookingHandler } from '../../../src/modules/booking/application/commands/update-booking.handler';
 import { ReleaseUpcomingBookings } from '../../../src/modules/booking/application/release-upcoming-bookings';
 import { PrismaBookingRepository } from '../../../src/modules/booking/infrastructure/prisma-booking.repository';
 import { PrismaIdempotencyKeys } from '../../../src/modules/booking/infrastructure/prisma-idempotency-keys';
@@ -39,6 +41,7 @@ describe('Booking guests and their deactivation', () => {
   let context: TenantContext;
   let database: TenantDatabase;
   let createBooking: CreateBookingHandler;
+  let updateBooking: UpdateBookingHandler;
   let bookings: PrismaBookingRepository;
 
   const clock = { now: () => NOW };
@@ -67,6 +70,13 @@ describe('Booking guests and their deactivation', () => {
       clock,
       { generate: () => BOOKING_ID },
     );
+    updateBooking = new UpdateBookingHandler(
+      database,
+      bookings,
+      new PrismaRoomReader(database),
+      new PrismaUserDirectory(database),
+      clock,
+    );
   });
 
   beforeEach(async () => {
@@ -78,17 +88,32 @@ describe('Booking guests and their deactivation', () => {
     await prisma.$disconnect();
   });
 
-  // 11:00 to 12:00 in the building, the day after NOW, with Bruno as the guest.
-  const inviteBruno = () =>
+  const organizer = { id: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' } as const;
+
+  // 11:00 to 12:00 in the building, the day after NOW.
+  const book = (guestIds: string[]) =>
     createBooking.execute(
       new CreateBookingCommand({
-        actor: { id: ACME_ORGANIZER_ID, companyId: ACME_ID, role: 'EMPLOYEE' },
+        actor: organizer,
         roomId: MAIN_ROOM_ID,
         title: 'Sprint planning',
         startTime: new Date('2026-12-02T14:00:00Z'),
         endTime: new Date('2026-12-02T15:00:00Z'),
-        guestIds: [ACME_GUEST_ID],
+        guestIds,
         allowGuestsToEdit: false,
+      }),
+    );
+
+  const inviteBruno = () => book([ACME_GUEST_ID]);
+
+  // The same booking, created with no guest, gets Bruno through an edit.
+  const inviteBrunoByEdit = () =>
+    updateBooking.execute(
+      new UpdateBookingCommand({
+        actor: organizer,
+        bookingId: BOOKING_ID,
+        expectedVersion: 1,
+        changes: { guestIds: [ACME_GUEST_ID] },
       }),
     );
 
@@ -158,5 +183,70 @@ describe('Booking guests and their deactivation', () => {
     expect(error).toBeInstanceOf(RuleViolationsError);
     expect((error as RuleViolationsError).violations.map((v) => v.code)).toEqual(['INVALID_GUEST']);
     expect(await prisma.booking.count()).toBe(0);
+  });
+
+  describe('when an edit invites him', () => {
+    beforeEach(async () => {
+      await context.run(ACME_EMPLOYEE, () => book([]));
+    });
+
+    it('takes him off the booking when the deactivation waited for the edit', async () => {
+      const editDone = gate();
+      let edited = false;
+
+      const edit = context.run(ACME_EMPLOYEE, () =>
+        database.run(async () => {
+          await inviteBrunoByEdit();
+          edited = true;
+          await editDone.opened;
+        }),
+      );
+      await waitUntil(() => edited);
+
+      const deactivation = deactivateBruno(new ReleaseUpcomingBookings(bookings));
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+
+      editDone.open();
+      await edit;
+      await deactivation;
+
+      await expect(guestsOf(BOOKING_ID)).resolves.toEqual([]);
+      await expect(
+        prisma.booking.findUniqueOrThrow({ where: { id: BOOKING_ID } }),
+      ).resolves.toMatchObject({ status: 'CONFIRMED', version: 3 });
+    });
+
+    it('refuses him when his deactivation was in progress when the edit came', async () => {
+      const deactivationDone = gate();
+      let deactivated = false;
+      const real = new ReleaseUpcomingBookings(bookings);
+
+      const deactivation = deactivateBruno({
+        withdrawUpcomingOfCompany: (companyId, now) =>
+          real.withdrawUpcomingOfCompany(companyId, now),
+        releaseUser: async (userId, now) => {
+          await real.releaseUser(userId, now);
+          deactivated = true;
+          await deactivationDone.opened;
+        },
+      });
+      await waitUntil(() => deactivated);
+
+      const edit = context.run(ACME_EMPLOYEE, inviteBrunoByEdit).catch((error: unknown) => error);
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+
+      deactivationDone.open();
+      await deactivation;
+
+      const error = await edit;
+      expect(error).toBeInstanceOf(RuleViolationsError);
+      expect((error as RuleViolationsError).violations.map((v) => v.code)).toEqual([
+        'INVALID_GUEST',
+      ]);
+      await expect(guestsOf(BOOKING_ID)).resolves.toEqual([]);
+      await expect(
+        prisma.booking.findUniqueOrThrow({ where: { id: BOOKING_ID } }),
+      ).resolves.toMatchObject({ version: 1 });
+    });
   });
 });

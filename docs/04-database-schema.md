@@ -4,7 +4,7 @@
 
 ## 1. Overview
 
-The database is PostgreSQL 16. The model has 7 tables, 1 view and 6 functions. It enforces three guarantees inside Postgres itself, which application code alone cannot fully guarantee:
+The database is PostgreSQL 16. The model has 7 tables, 1 view and 11 functions. It enforces three guarantees inside Postgres itself, which application code alone cannot fully guarantee:
 
 - No overlapping bookings for the same room, even under concurrent requests.
 - No data from one company is visible to another company.
@@ -117,9 +117,11 @@ Every business rule lives in the domain. A few of them also get a CHECK constrai
 
 - end_time > start_time, and a duration of at least 30 minutes.
 - 15-minute grid: extract(epoch FROM start_time)::bigint % 900 = 0. This works in UTC because the America/Sao_Paulo offset (-03:00) is a whole hour, so 10:15 local time is also a multiple of 15 minutes in UTC.
-- Title from 3 to 100 characters after trimming.
+- Title from 3 to 100 characters after trimming. Room name from 2 to 60 characters after trimming, and capacity from 1 to 100. char_length counts Unicode code points, the same way the domain counts them, so the two never disagree.
 - status = CANCELLED if and only if cancelled_at is set.
 - is_active = true if and only if deactivated_at is null (companies and users).
+
+The CHECKs on the times, the title, the room name and the capacity back rules that a user can break. If one of them refuses a row, a bug skipped the domain, and the repository still answers with the domain error of that rule, chosen by the name of the constraint, instead of a 500. An end before the start answers as BOOKING_TOO_SHORT, as it does in the domain. The CHECKs on status and is_active keep a row consistent with itself and back no rule of the API.
 
 These rules stay in the domain only, because a CHECK cannot express them safely: the 08:00 to 23:00 window (depends on the time zone), "not in the past" (depends on the clock), room capacity (crosses tables) and "the organizer is not a guest" (crosses tables).
 
@@ -162,17 +164,22 @@ Two requirements for the GiST index to actually be used:
 
 Every possible race has a protection in the database, and every protection maps to an error already defined in the API contract.
 
-| Race                                                      | Database protection                                        | Signal                                     | API response                                       |
-| :-------------------------------------------------------- | :--------------------------------------------------------- | :----------------------------------------- | :------------------------------------------------- |
-| Two bookings for the same room and time, from any company | EXCLUDE USING gist                                         | Error 23P01                                | 409 BOOKING_CONFLICT                               |
-| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2                  | 0 rows affected                            | 412 VERSION_MISMATCH                               |
-| Edit and cancel at the same time                          | The same version check                                     | 0 rows affected                            | 412 VERSION_MISMATCH                               |
-| Two users created with the same email                     | Unique index                                               | Error 23505                                | 409 EMAIL_ALREADY_IN_USE                           |
-| Two rooms with the same name                              | Unique index                                               | Error 23505                                | 409 ROOM_NAME_ALREADY_IN_USE                       |
-| Two changes of the same room at the same time             | SELECT ... FOR UPDATE on the room row (section 5.3)        | The second transaction waits               | Each change decides on the room the other one left |
-| A booking written while its room changes                  | FOR SHARE against FOR UPDATE on the room row (section 5.3) | The later transaction waits                | Each one decides on the room the other one left    |
-| The same POST /bookings resent by a network retry         | idempotency_keys primary key (section 5.5)                 | The second request waits for the first one | Returns the same booking again                     |
-| Reuse of a stolen refresh token                           | used_at set on first use                                   | Token already used                         | 401 and revocation of the whole family             |
+| Race                                                      | Database protection                                        | Signal                                     | API response                                                                     |
+| :-------------------------------------------------------- | :--------------------------------------------------------- | :----------------------------------------- | :------------------------------------------------------------------------------- |
+| Two bookings for the same room and time, from any company | EXCLUDE USING gist                                         | Error 23P01                                | 409 BOOKING_CONFLICT                                                             |
+| Two edits of the same booking                             | UPDATE ... WHERE id = $1 AND version = $2                  | 0 rows affected                            | 412 VERSION_MISMATCH                                                             |
+| Edit and cancel at the same time                          | The same version check                                     | 0 rows affected                            | 412 VERSION_MISMATCH                                                             |
+| Two users created with the same email                     | Unique index                                               | Error 23505                                | 409 EMAIL_ALREADY_IN_USE                                                         |
+| Two rooms with the same name                              | Unique index                                               | Error 23505                                | 409 ROOM_NAME_ALREADY_IN_USE                                                     |
+| Two changes of the same room at the same time             | SELECT ... FOR UPDATE on the room row (section 5.3)        | The second transaction waits               | Each change decides on the room the other one left                               |
+| A booking written while its room changes                  | FOR SHARE against FOR UPDATE on the room row (section 5.3) | The later transaction waits                | Each one decides on the room the other one left                                  |
+| The same POST /bookings resent by a network retry         | idempotency_keys primary key (section 5.5)                 | The second request waits for the first one | Returns the same booking again                                                   |
+| Reuse of a stolen refresh token                           | used_at set on first use                                   | Token already used                         | 401 and revocation of the whole family                                           |
+| Reuse caught while the same family is being rotated       | pg_advisory_xact_lock per family (section 5.7)             | The revocation waits for the rotation      | The token the rotation added is revoked too                                      |
+| A request from a user or company deactivated meanwhile    | FOR SHARE on the caller and their company (section 5.6)    | The later transaction waits                | 401 UNAUTHENTICATED                                                              |
+| A guest deactivated while a booking invites them          | FOR SHARE on the guests (section 5.6)                      | The later transaction waits                | Guest removed by the cascade, or 422 INVALID_GUEST                               |
+| A user created while their company is deactivated         | FOR SHARE on the company (section 5.6)                     | The later transaction waits                | User deactivated too, or 404 COMPANY_NOT_FOUND (401 for the company's own admin) |
+| An edit of a booking that a deactivation cascade changes  | SELECT ... FOR UPDATE on those bookings (section 5.6)      | The later transaction waits                | The cascade goes through; the edit gets 412                                      |
 
 ### 5.1 The EXCLUDE Constraint
 
@@ -203,7 +210,7 @@ Creating or editing a booking reads its room through the function room_lock_for_
 
 ### 5.4 Transaction Boundaries
 
-Creating, editing and cancelling a booking each run in one transaction opened by TenantDatabase.run: the room lock, the idempotency key, the booking and its guest list commit or roll back together. Cascades (deactivating a user or a company) also run in a single transaction: either everything is cancelled, or nothing changes.
+Creating, editing and cancelling a booking each run in one transaction opened by TenantDatabase.run: the room lock, the idempotency key, the booking and its guest list commit or roll back together. Cascades (deactivating a user or a company) also run in a single transaction: either everything is cancelled, or nothing changes. Creating a user is one transaction too, with its company locked (section 5.6).
 
 ### 5.5 Idempotency Keys
 
@@ -223,6 +230,22 @@ RETURNING request_hash, response_body->>'bookingId'
 
 Only a booking that was created keeps its key: a refused request rolls back and frees it, so the client can fix the request and send it again with the same key. request_hash is the SHA-256 of the request in a normal form (the instants in UTC, the guests sorted without repeats), so the same booking written another way is the same request.
 
+### 5.6 Deactivations
+
+An access token lives for 15 minutes, so it cannot be what says a user is still active. Every transaction with a tenant starts by calling app_lock_actor() (section 6.2), which locks the caller's company and then the caller with FOR SHARE and answers whether both are still active, with the role and the company the token claims. A deactivation is an UPDATE, which waits for FOR SHARE: it waits for the transactions of that user and company already in progress, and a transaction that starts during a deactivation waits for it and then reads the row it left. READ COMMITTED reads a row again once its lock is granted. The API answers false with 401 UNAUTHENTICATED.
+
+The company is locked before the user, the same order in which a company deactivation updates them, so the two never wait for each other in a cycle. The BUILDING_ADMIN belongs to no company and only locks itself.
+
+The same rule covers the other reads that decide a write:
+
+- **Guests:** creating or editing a booking reads its new guests through users_lock_for_booking (section 6.4), with FOR SHARE. A guest deactivated in the meantime is either removed by the cascade, which waits for the booking to commit and then sees it, or refused with INVALID_GUEST.
+- **New users:** creating a user runs in one transaction of its company, which it reads through company_lock with FOR SHARE. A company deactivation waits and then deactivates the new user too, or the creation waits and then finds the company deactivated.
+- **Cascades:** deactivating a user or a company locks the upcoming bookings it changes with SELECT ... FOR UPDATE, in id order, before loading them. An edit already in progress commits first and the cascade saves on top of the version it left; an edit that arrives later waits and then fails the version check with 412. The cascade itself never fails on a version.
+
+### 5.7 Refresh Token Families
+
+A rotation marks the current token as used and inserts the next one; a reuse revokes every open token of the family. Both start with pg_advisory_xact_lock on a key made from the family id, so two of them never overlap in the same family. Without it, a revocation that came while a rotation was still writing would not see the new token, which would stay valid. The lock is released at COMMIT or ROLLBACK, and other families never wait for it.
+
 ---
 
 ## 6. Row-Level Security
@@ -240,19 +263,24 @@ Both roles are NOLOGIN: nobody signs in as them. The migrations switch to app_ow
 
 ### 6.2 Per-Transaction Context
 
-At the start of every transaction, the infrastructure layer switches to app_user and records who is calling:
+At the start of every transaction, the infrastructure layer switches to app_user, records who is calling and checks that they are still active, in one round trip:
 
 ```text
-SELECT set_config('role', 'app_user', true),
-       set_config('app.company_id', '<company uuid, or empty for BUILDING_ADMIN>', true),
-       set_config('app.role', '<BUILDING_ADMIN | COMPANY_ADMIN | EMPLOYEE>', true);
+WITH tenant AS MATERIALIZED (
+  SELECT set_config('role', 'app_user', true),
+         set_config('app.company_id', '<company uuid, or empty for BUILDING_ADMIN>', true),
+         set_config('app.role', '<BUILDING_ADMIN | COMPANY_ADMIN | EMPLOYEE>', true),
+         set_config('app.user_id', '<user uuid>', true))
+SELECT app_lock_actor() AS active FROM tenant;
 ```
 
-set_config('role', 'app_user', true) is SET LOCAL ROLE in function form. Whatever user the connection signs in with, the transaction runs with the grants of app_user and under every policy. The connection user only has to be a member of app_user. Locally it is the postgres superuser of docker-compose.yml, and RLS still applies.
+The CTE runs first, so app_lock_actor() already reads the values it needs (section 5.6). When it answers false, the transaction stops before any work. Login and refresh have no caller yet and skip the check, and so does the seed of the first BUILDING_ADMIN, which runs before any account exists.
+
+set_config('role', 'app_user', true) is SET LOCAL ROLE in function form. Whatever user the connection signs in with, the transaction runs with the grants of app_user and under every policy. The connection user only has to be a member of app_user that inherits its privileges, which is the default for a member: the right to call app_lock_actor() is checked when the statement starts, before the role changes. Locally it is the postgres superuser of docker-compose.yml, and RLS still applies.
 
 The third argument, true, is the detail that breaks the most projects. With false, the value sticks to the connection. Since Prisma reuses connections from a pool, the next request, from another company, would inherit the previous tenant. With true, the value disappears on COMMIT or ROLLBACK.
 
-The policies read this context through two functions, app_company_id() and app_role(). Without a context they return NULL, and company_id = NULL is never true: no context means no rows. RLS fails closed.
+The policies read this context through two functions, app_company_id() and app_role(); app_user_id() reads the caller for app_lock_actor(). Without a context they return NULL, and company_id = NULL is never true: no context means no rows. RLS fails closed.
 
 ### 6.3 Policies
 
@@ -269,19 +297,22 @@ Note that bookings has no exception for the BUILDING_ADMIN: the rule "the buildi
 
 ### 6.4 Cross-Tenant Access Points
 
-Five legitimate needs go past what the policies allow. Each one has a dedicated access point that returns only the minimum.
+Eight legitimate needs go past what the policies allow. Each one has a dedicated access point that returns only the minimum.
 
-| Need                                                              | Access point                                                                                                  | What it returns                                                  |
-| :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------- |
-| Occupancy grid (GET /availability)                                | View room_occupancy                                                                                           | room_id, start_time, end_time. No id, title or company           |
-| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                                        | Only true or false                                               |
-| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only                                                      |
-| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                                    | One user, with active flags                                      |
-| Locking the room of a booking being written (section 5.3)         | Function room_lock_for_booking(room)                                                                          | id, capacity and active flag of that room, locked with FOR SHARE |
+| Need                                                              | Access point                                                                                                  | What it returns                                                                          |
+| :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------- |
+| Occupancy grid (GET /availability)                                | View room_occupancy                                                                                           | room_id, start_time, end_time. No id, title or company                                   |
+| Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                                        | Only true or false                                                                       |
+| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only                                                                              |
+| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                                    | One user, with active flags                                                              |
+| Locking the room of a booking being written (section 5.3)         | Function room_lock_for_booking(room)                                                                          | id, capacity and active flag of that room, locked with FOR SHARE                         |
+| Checking that the caller is still active (section 5.6)            | Function app_lock_actor()                                                                                     | true or false. Locks the caller and their company with FOR SHARE                         |
+| Locking the guests of a booking being written (section 5.6)       | Function users_lock_for_booking(users)                                                                        | id, company and active flag of the guests in the caller's company, locked with FOR SHARE |
+| Locking the company that gets a new user (section 5.6)            | Function company_lock(company)                                                                                | That company, locked with FOR SHARE                                                      |
 
 The grid also shows the caller's own bookings in detail. It joins room_occupancy with bookings by room and start time, which the EXCLUDE constraint makes unique, and the join only matches the caller's company. The bookings policy stands behind it: even a wrong company in the join cannot bring back another company's booking. The BUILDING_ADMIN has no company, so it sees only the times.
 
-The functions are SECURITY DEFINER (they run with the owner's privileges), have a fixed search_path (without it, someone could hijack the function by creating an object with the same name) and have EXECUTE revoked from PUBLIC.
+The functions are SECURITY DEFINER (they run with the owner's privileges), have a fixed search_path (without it, someone could hijack the function by creating an object with the same name) and have EXECUTE revoked from PUBLIC. The ones that lock rows reach only what the transaction may act on: app_lock_actor reads only the caller the transaction recorded, users_lock_for_booking only the caller's company, and company_lock only the company the transaction runs in, and only for an admin.
 
 ### 6.5 Cascades Triggered by the BUILDING_ADMIN
 
@@ -296,12 +327,12 @@ The rule of which bookings to cancel stays in the domain; the database only chec
 - **Client:** Prisma 7 with the @prisma/adapter-pg driver adapter. npm install runs prisma generate, which writes the typed client to src/generated/prisma. The folder is ignored by Git.
 - **schema.prisma:** maps tables, columns and relations to the names the code uses (Booking, startTime, guests). It only types the client; the database itself comes from the migrations (section 8).
 - **Two connection URLs:** DATABASE_URL for the API and MIGRATION_DATABASE_URL for prisma migrate.
-- **Tenant context:** TenantContext keeps the caller (company and role) in an AsyncLocalStorage for the whole request, so repositories do not receive the tenant as a parameter. With no tenant in the context it throws before any query runs.
-- **Filling the context:** a global guard checks the access token of every route not marked as public, and an interceptor runs the rest of the request inside TenantContext with the company and role of the token.
+- **Tenant context:** TenantContext keeps the caller (user, company and role) in an AsyncLocalStorage for the whole request, so repositories do not receive the tenant as a parameter. With no tenant in the context it throws before any query runs.
+- **Filling the context:** a global guard checks the access token of every route not marked as public, and an interceptor runs the rest of the request inside TenantContext with the user, company and role of the token.
 - **Login and refresh:** they run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_user with no company and no role, so RLS shows no company and no user. They read through the functions of section 6.4 and write to refresh_tokens, which has no RLS.
-- **First BUILDING_ADMIN:** npm run db:seed creates it from the SEED_ADMIN_NAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD values of .env. It writes as a BUILDING_ADMIN through TenantDatabase, so the insert passes the users_insert policy, and running it again changes nothing.
-- **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A booking and its guest list are saved in the same transaction (section 5.4), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole. TenantDatabase.run opens one with the caller's own tenant, which is how a room command keeps the room locked from the read to the save (section 5.3).
-- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5). A 23505 becomes CompanyNameAlreadyInUseError, EmailAlreadyInUseError or RoomNameAlreadyInUseError according to the index that refused the row, companies_active_name_uq, users_email_uq or rooms_name_uq, with no SELECT before the INSERT or the UPDATE. A COMPANY_ADMIN cannot see the users of other companies, so only the unique index knows that an email is taken.
+- **First BUILDING_ADMIN:** npm run db:seed creates it from the SEED_ADMIN_NAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD values of .env. It writes as a BUILDING_ADMIN through TenantDatabase, with no caller to check, so the insert passes the users_insert policy, and running it again changes nothing.
+- **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A caller who is no longer active stops there with InactiveActorError, which the API answers with 401. A booking and its guest list are saved in the same transaction (section 5.4), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole. TenantDatabase.run opens one with the caller's own tenant, which is how a room command keeps the room locked from the read to the save (section 5.3).
+- **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5). A 23505 becomes CompanyNameAlreadyInUseError, EmailAlreadyInUseError or RoomNameAlreadyInUseError according to the index that refused the row, companies_active_name_uq, users_email_uq or rooms_name_uq, with no SELECT before the INSERT or the UPDATE. A COMPANY_ADMIN cannot see the users of other companies, so only the unique index knows that an email is taken. A 23514 on a CHECK that backs a rule becomes the error of that rule (section 3.2). The driver gives only the message, in the language of the server, so the repository looks for the name of the constraint in it, not for an English sentence.
 - **Read side of CQRS:** the view and the functions are read with typed $queryRaw. The read model does not need a Prisma model.
 
 ```text
@@ -313,21 +344,19 @@ async transaction<T>(work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
     return await work(open);
   }
 
-  const tenant = this.context.current();
-
-  return await this.start(tenant.companyId ?? '', tenant.role, work);
+  return await this.start(this.context.current(), work);
 }
 
-private async start<T>(companyId: string, role: string, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+private async start<T>(session: Session, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
   return await this.prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`
-      SELECT set_config('role', 'app_user', true),
-             set_config('app.company_id', ${companyId}, true),
-             set_config('app.role', ${role}, true)`;
+    await this.enter(tx, session);
 
     return await this.openTransaction.run(tx, () => work(tx));
   });
 }
+
+// enter runs the statement of section 6.2 and throws InactiveActorError when
+// app_lock_actor() answers false.
 ```
 
 ---

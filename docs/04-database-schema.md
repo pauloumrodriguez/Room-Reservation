@@ -4,7 +4,7 @@
 
 ## 1. Overview
 
-The database is PostgreSQL 16. The model has 7 tables, 1 view and 11 functions. It enforces three guarantees inside Postgres itself, which application code alone cannot fully guarantee:
+The database is PostgreSQL 16. The model has 8 tables, 1 view and 15 functions. It enforces three guarantees inside Postgres itself, which application code alone cannot fully guarantee:
 
 - No overlapping bookings for the same room, even under concurrent requests.
 - No data from one company is visible to another company.
@@ -87,9 +87,14 @@ erDiagram
         jsonb response_body
         timestamptz expires_at
     }
+    LOGIN_ATTEMPTS {
+        uuid id PK
+        bytea key_hash "SHA-256 of an email or of an address"
+        timestamptz attempted_at
+    }
 ```
 
-The company side of COMPANIES to USERS is optional because the BUILDING_ADMIN does not belong to any company. Most tables also have created_at and updated_at columns, which are omitted from the diagram.
+The company side of COMPANIES to USERS is optional because the BUILDING_ADMIN does not belong to any company. LOGIN_ATTEMPTS has no relation on purpose: it counts the attempts on an email whether a user with that email exists or not. Most tables also have created_at and updated_at columns, which are omitted from the diagram.
 
 ---
 
@@ -104,6 +109,7 @@ The company side of COMPANIES to USERS is optional because the BUILDING_ADMIN do
 | booking_guests   | Guests (many-to-many)                   | Yes             | Composite FKs that force the guest and the booking to belong to the same company.                                                                                 |
 | refresh_tokens   | Sessions                                | Yes             | Stores only the token hash. family_id allows revoking the whole chain when reuse is detected. A tenant transaction can only revoke.                               |
 | idempotency_keys | Keys sent to POST /bookings             | Yes             | PK (user_id, key). response_body keeps only the id of the booking the key created. Rows expire after 24h.                                                         |
+| login_attempts   | Login attempts of the last 15 minutes   | Yes, no policy  | Stores only the SHA-256 of each email and address. No role of the API has a grant on it: two functions are the only way in (section 5.9).                         |
 
 ### 3.1 Composite Tenant Foreign Keys
 
@@ -128,7 +134,7 @@ These rules stay in the domain only, because a CHECK cannot express them safely:
 
 ### 3.3 Other Choices
 
-- **IDs:** UUID v7 generated in the domain before persisting. The entity is born with its identity, and the primary key index does not fragment the way it does with UUID v4.
+- **IDs:** UUID v7 generated in the domain before persisting. The entity is born with its identity, and the primary key index does not fragment the way it does with UUID v4. The rows of login_attempts are no entity of the domain: the database gives each one a random UUID.
 - **Time:** always timestamptz, stored in UTC. The driver sends and reads instants without an offset, which is only right in a session in UTC, so every connection of the API asks for TimeZone=UTC, whatever the default of the database (section 7).
 - **Enums:** native Postgres enums for user_role and booking_status. Prisma maps both.
 - **No DELETE:** the application role has no DELETE permission on the core tables, so soft delete is a guarantee and not just a convention. The exceptions are booking_guests (the list is replaced as a whole on PATCH) and idempotency_keys (cleanup of expired keys).
@@ -154,6 +160,8 @@ Every index exists because of a concrete query in the API contract. An index wit
 | refresh_tokens_family_idx                                  | B-tree (family_id)                                        | Revoking the whole family when reuse is detected                                                     |
 | refresh_tokens_user_open_idx                               | Partial B-tree (user_id) where not revoked                | Revoking sessions when a user or company is deactivated                                              |
 | idempotency_keys_expires_idx                               | B-tree (expires_at)                                       | Cleanup job for expired keys                                                                         |
+| login_attempts_key_idx                                     | B-tree (key_hash, attempted_at)                           | Login: the recent attempts of an email or of an address                                              |
+| login_attempts_attempted_at_idx                            | B-tree (attempted_at)                                     | Login: removing the attempts older than 15 minutes                                                   |
 
 Two requirements for the GiST index to actually be used:
 
@@ -184,6 +192,7 @@ Every possible race has a protection in the database, and every protection maps 
 | A guest deactivated while a booking invites them          | FOR SHARE on the guests (section 5.6)                      | The later transaction waits                | Guest removed by the cascade, or 422 INVALID_GUEST                               |
 | A user created while their company is deactivated         | FOR SHARE on the company (section 5.6)                     | The later transaction waits                | User deactivated too, or 404 COMPANY_NOT_FOUND (401 for the company's own admin) |
 | An edit of a booking that a deactivation cascade changes  | SELECT ... FOR UPDATE on those bookings (section 5.6)      | The later transaction waits                | The cascade goes through; the edit gets 412                                      |
+| Login attempts sent at the same time, to any instance     | pg_advisory_xact_lock per email and address (section 5.9)  | The later attempt waits                    | Counted one by one: 429 TOO_MANY_ATTEMPTS once the limit is reached              |
 | Any of the waits above lasting too long                   | lock_timeout and statement_timeout (section 5.8)           | Error 55P03 or 57014                       | 503 SERVICE_UNAVAILABLE with Retry-After                                         |
 
 ### 5.1 The EXCLUDE Constraint
@@ -275,6 +284,16 @@ PostgreSQL cancels the statement with error 55P03 for the lock and 57014 for the
 
 lock_timeout counts one wait at a time. An UPDATE on a row that several transactions share with FOR SHARE waits for each of them in turn, and each wait starts the count again, so statement_timeout is the limit that always holds. The 15 seconds of an idle transaction are longer than the 10 seconds Prisma gives a whole one on purpose: Prisma ends it first, and the database only acts on a transaction that Prisma lost track of.
 
+### 5.9 Login Attempts
+
+POST /auth/login allows 5 attempts per email and 20 per address in 15 minutes (docs/03, section 3.1). The count lives in the login_attempts table and not in the memory of the API, so it is the same whichever instance of the API answers.
+
+The function login_attempt_acquire checks and counts in one step. It takes pg_advisory_xact_lock on a key made from the email and on another made from the address, always in the same order, so two attempts that share either of them go through one at a time and never wait for each other in a circle. Then it deletes the attempts older than 15 minutes, of any email or address, and looks at what is left for its own two keys: it either records the attempt and returns 0, or records nothing and returns the seconds to wait. Twenty attempts sent at once to two instances are counted as twenty, and five of them reach the password.
+
+An attempt is counted before its password is checked. When the password matches, login_attempt_succeeded erases the attempts of that email and gives the address back the one it had just spent, so the address keeps only its failures.
+
+The API sends the SHA-256 of the email and of the address, never the values: neither is stored, and neither reaches a log of the database. It also sends the instant of the attempt, read from the clock that dates everything else the API writes. Every attempt removes the rows that left the window, so the table holds the last 15 minutes and nothing older survives the next login.
+
 ---
 
 ## 6. Row-Level Security
@@ -339,7 +358,7 @@ The grants narrow two tables further, column by column:
 
 ### 6.4 Cross-Tenant Access Points
 
-Eight legitimate needs go past what the policies allow. Each one has a dedicated access point that returns only the minimum.
+Nine legitimate needs go past what the policies allow. Each one has a dedicated access point that returns only the minimum.
 
 | Need                                                              | Access point                                                                                                  | What it returns                                                                          |
 | :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------- |
@@ -351,10 +370,11 @@ Eight legitimate needs go past what the policies allow. Each one has a dedicated
 | Checking that the caller is still active (section 5.6)            | Functions app_lock_actor() for a command and app_check_actor() for a read                                     | true or false. The first one also locks the caller and their company with FOR SHARE      |
 | Locking the guests of a booking being written (section 5.6)       | Function users_lock_for_booking(users)                                                                        | id, company and active flag of the guests in the caller's company, locked with FOR SHARE |
 | Locking the company that gets a new user (section 5.6)            | Function company_lock(company)                                                                                | That company, locked with FOR SHARE                                                      |
+| Counting login attempts, before anyone is identified (5.9)        | Functions login_attempt_acquire and login_attempt_succeeded, which only app_auth may call                     | Seconds to wait, or nothing. No role has a grant on the table they keep                  |
 
 The grid also shows the caller's own bookings in detail. It joins room_occupancy with bookings by room and start time, which the EXCLUDE constraint makes unique, and the join only matches the caller's company. The bookings policy stands behind it: even a wrong company in the join cannot bring back another company's booking. The BUILDING_ADMIN has no company, so it sees only the times.
 
-The functions are SECURITY DEFINER (they run with the owner's privileges), have EXECUTE revoked from PUBLIC and have search_path fixed to public, pg_temp. Without a fixed search_path, someone could hijack the function by creating an object with the same name; pg_temp is named last because PostgreSQL searches it first whenever the list leaves it out. Nothing in the API needs a temporary table, so the right to create one is revoked from PUBLIC as well. The ones that lock rows reach only what the transaction may act on: app_lock_actor reads only the caller the transaction recorded, as app_check_actor does without locking, users_lock_for_booking only the caller's company, and company_lock only the company the transaction runs in, and only for an admin.
+The functions are SECURITY DEFINER (they run with the owner's privileges), have EXECUTE revoked from PUBLIC and have search_path fixed to public, pg_temp. Without a fixed search_path, someone could hijack the function by creating an object with the same name; pg_temp is named last because PostgreSQL searches it first whenever the list leaves it out. Nothing in the API needs a temporary table, so the right to create one is revoked from PUBLIC as well. The ones that lock rows reach only what the transaction may act on: app_lock_actor reads only the caller the transaction recorded, as app_check_actor does without locking, users_lock_for_booking only the caller's company, and company_lock only the company the transaction runs in, and only for an admin. The two functions of the login attempts take their locks through a helper, login_attempt_lock, which no role of the API may call.
 
 ### 6.5 Cascades Triggered by the BUILDING_ADMIN
 
@@ -367,12 +387,12 @@ The rule of which bookings to cancel stays in the domain; the database only chec
 ## 7. Prisma Integration
 
 - **Client:** Prisma 7 with the @prisma/adapter-pg driver adapter. npm install runs prisma generate, which writes the typed client to src/generated/prisma. The folder is ignored by Git.
-- **schema.prisma:** maps tables, columns and relations to the names the code uses (Booking, startTime, guests). It only types the client; the database itself comes from the migrations (section 8).
+- **schema.prisma:** maps tables, columns and relations to the names the code uses (Booking, startTime, guests). It only types the client; the database itself comes from the migrations (section 8). login_attempts is described there although the client never reads it, so that Prisma finds no difference between the file and the database when it writes the next migration.
 - **Two connection URLs:** DATABASE_URL for the API, which signs in as app_api, and MIGRATION_DATABASE_URL for prisma migrate, which signs in as a user that can create roles and switch to app_owner. The API, the seed script and the integration tests build their client in the same function, createPrismaClient.
 - **Session settings:** every connection of that client asks for TimeZone=UTC and for the time limits of section 5.8 when it connects. Before the API accepts the first request it asks the database for these settings, next to the role it signed in with (section 6.1), and refuses to start when they are not what the pool asked for. That is what a connection pooler between the API and the database can cause, so DATABASE_URL is a direct connection.
 - **Tenant context:** TenantContext keeps the caller (user, company and role) in an AsyncLocalStorage for the whole request, so repositories do not receive the tenant as a parameter. With no tenant in the context it throws before any query runs.
 - **Filling the context:** a global guard checks the access token of every route not marked as public, and an interceptor runs the rest of the request inside TenantContext with the user, company and role of the token.
-- **Login, refresh and logout:** they work on sessions, not on the data of a tenant, and the first two run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_auth and records no tenant. app_auth has no grant on the tables of the tenants: it reads users through the functions of section 6.4 and reads and writes refresh_tokens.
+- **Login, refresh and logout:** they work on sessions, not on the data of a tenant, and the first two run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_auth and records no tenant. app_auth has no grant on the tables of the tenants: it reads users through the functions of section 6.4, reads and writes refresh_tokens, and counts login attempts through the functions of section 5.9.
 - **Password hash:** the User aggregate does not carry it. CreateUser hands the hash to UserRepository.add next to the user, and the INSERT returns only the id, because app_user cannot read the column back.
 - **First BUILDING_ADMIN:** npm run db:seed creates it from the SEED_ADMIN_NAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD values of .env. It writes as a BUILDING_ADMIN through TenantDatabase.run, with no caller to check, so the insert passes the users_insert policy, and running it again changes nothing.
 - **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A caller who is no longer active stops there with InactiveActorError, which the API answers with 401. A booking and its guest list are saved in the same transaction (section 5.4), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole.

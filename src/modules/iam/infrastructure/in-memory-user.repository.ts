@@ -6,8 +6,9 @@ import type { UserRepository } from '../domain/user.repository';
 // user ever created.
 export class InMemoryUserRepository implements UserRepository {
   private readonly states = new Map<string, UserState>();
+  private readonly passwordHashes = new Map<string, string>();
 
-  add(user: User): Promise<void> {
+  add(user: User, passwordHash: string): Promise<void> {
     const state = user.toState();
 
     if ([...this.states.values()].some((other) => other.email === state.email)) {
@@ -15,8 +16,14 @@ export class InMemoryUserRepository implements UserRepository {
     }
 
     this.states.set(state.id, state);
+    this.passwordHashes.set(state.id, passwordHash);
 
     return Promise.resolve();
+  }
+
+  // For the tests: the repository itself has no way to read a hash back.
+  passwordHashOf(userId: string): string | undefined {
+    return this.passwordHashes.get(userId);
   }
 
   save(user: User): Promise<void> {

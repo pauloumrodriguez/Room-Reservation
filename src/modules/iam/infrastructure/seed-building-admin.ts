@@ -48,6 +48,8 @@ export async function seedBuildingAdmin(
           passwordHash: await passwords.hash(admin.password),
           role: 'BUILDING_ADMIN',
         },
+        // The password hash is not readable here, and Prisma would read the whole row back.
+        select: { id: true },
       });
 
       return 'created';

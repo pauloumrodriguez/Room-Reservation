@@ -26,7 +26,6 @@ export function user(id: string, companyId: string, role: CompanyUserRole = 'EMP
     companyId,
     name: id,
     email: `${id}@example.com`,
-    passwordHash: 'hash',
     role,
     now: CREATED_AT,
   });

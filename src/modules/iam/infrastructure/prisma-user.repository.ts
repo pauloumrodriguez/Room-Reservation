@@ -11,12 +11,15 @@ import { companyUserFields } from './company-user-row';
 // can tell that an email is taken.
 const EMAIL_INDEX = 'users_email_uq';
 
+// A tenant has no SELECT on users.password_hash, and Prisma reads back every column of
+// the row it writes unless told which ones: a write always names what it returns.
+const ID_ONLY = { id: true } as const;
+
 const USER_FIELDS = {
   id: true,
   companyId: true,
   name: true,
   email: true,
-  passwordHash: true,
   role: true,
   isActive: true,
   deactivatedAt: true,
@@ -29,7 +32,6 @@ interface UserRow {
   companyId: string | null;
   name: string;
   email: string;
-  passwordHash: string;
   role: UserRole;
   isActive: boolean;
   deactivatedAt: Date | null;
@@ -40,9 +42,11 @@ interface UserRow {
 export class PrismaUserRepository implements UserRepository {
   constructor(private readonly database: TenantDatabase) {}
 
-  async add(user: User): Promise<void> {
+  async add(user: User, passwordHash: string): Promise<void> {
     try {
-      await this.database.transaction((tx) => tx.user.create({ data: user.toState() }));
+      await this.database.transaction((tx) =>
+        tx.user.create({ data: { ...user.toState(), passwordHash }, select: ID_ONLY }),
+      );
     } catch (error) {
       if (violatedUniqueIndex(error) === EMAIL_INDEX) {
         throw new EmailAlreadyInUseError();
@@ -58,7 +62,11 @@ export class PrismaUserRepository implements UserRepository {
     const { isActive, deactivatedAt, updatedAt } = user.toState();
 
     await this.database.transaction((tx) =>
-      tx.user.update({ where: { id: user.id }, data: { isActive, deactivatedAt, updatedAt } }),
+      tx.user.update({
+        where: { id: user.id },
+        data: { isActive, deactivatedAt, updatedAt },
+        select: ID_ONLY,
+      }),
     );
   }
 

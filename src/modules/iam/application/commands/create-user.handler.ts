@@ -53,12 +53,11 @@ export class CreateUserHandler {
         companyId,
         name: command.data.name,
         email: command.data.email,
-        passwordHash: await this.passwords.hash(password.value),
         role,
         now: this.clock.now(),
       });
 
-      await this.users.add(user);
+      await this.users.add(user, await this.passwords.hash(password.value));
 
       return user.id;
     });

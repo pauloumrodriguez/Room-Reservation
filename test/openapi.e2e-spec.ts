@@ -43,6 +43,10 @@ const ERRORS_BY_OPERATION: Readonly<Record<string, readonly number[]>> = {
   'POST /api/v1/bookings/{bookingId}/cancel': [400, 401, 403, 404, 409, 412, 428],
 };
 
+// What docs/03 gives to every route of /api/v1 at once, instead of repeating it in each
+// row of its tables: they all reach the database, which may take too long.
+const ERRORS_OF_EVERY_API_ROUTE = [503];
+
 const PUBLIC_OPERATIONS = ['GET /health', 'POST /api/v1/auth/login', 'POST /api/v1/auth/refresh'];
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
@@ -114,7 +118,7 @@ describe('OpenAPI document', () => {
 
       expect(
         statusesOf(operation ?? { key, responses: {} }).filter((status) => status >= 400),
-      ).toEqual(errors);
+      ).toEqual(key.includes(' /api/v1/') ? [...errors, ...ERRORS_OF_EVERY_API_ROUTE] : errors);
     },
   );
 

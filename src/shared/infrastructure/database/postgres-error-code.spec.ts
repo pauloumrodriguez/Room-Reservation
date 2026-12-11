@@ -1,13 +1,17 @@
 import { Prisma } from '../../../generated/prisma/client';
 import {
   postgresErrorCode,
+  ranOutOfTime,
   violatedCheckConstraint,
   violatedUniqueIndex,
 } from './postgres-error-code';
 
-function prismaError(meta?: Record<string, unknown>): Prisma.PrismaClientKnownRequestError {
+function prismaError(
+  meta?: Record<string, unknown>,
+  code = 'P2039',
+): Prisma.PrismaClientKnownRequestError {
   return new Prisma.PrismaClientKnownRequestError('Database error.', {
-    code: 'P2039',
+    code,
     clientVersion: Prisma.prismaVersion.client,
     meta,
   });
@@ -106,5 +110,30 @@ describe('violatedCheckConstraint', () => {
 
   it('returns undefined for an error that is not from Prisma', () => {
     expect(violatedCheckConstraint(new Error('rooms_name_ck'), ROOM_CHECKS)).toBeUndefined();
+  });
+});
+
+describe('ranOutOfTime', () => {
+  it.each([
+    ['a lock another transaction did not release', '55P03'],
+    ['a statement the database cancelled', '57014'],
+  ])('is true for %s', (_case, sqlState) => {
+    const error = prismaError({ driverAdapterError: { cause: { originalCode: sqlState } } });
+
+    expect(ranOutOfTime(error)).toBe(true);
+  });
+
+  it('is true for a transaction Prisma closed, or could not start, in the time it had', () => {
+    expect(ranOutOfTime(prismaError(undefined, 'P2028'))).toBe(true);
+  });
+
+  it('is false for a database error that waiting would not fix', () => {
+    const error = prismaError({ driverAdapterError: { cause: { originalCode: '23505' } } });
+
+    expect(ranOutOfTime(error)).toBe(false);
+  });
+
+  it('is false for any other error', () => {
+    expect(ranOutOfTime(new Error('P2028'))).toBe(false);
   });
 });

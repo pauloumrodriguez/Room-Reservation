@@ -44,4 +44,6 @@ export const STATUS_BY_ERROR_CODE: Readonly<Record<string, number>> = {
   IF_MATCH_REQUIRED: 428,
 
   TOO_MANY_ATTEMPTS: 429,
+
+  SERVICE_UNAVAILABLE: 503,
 };

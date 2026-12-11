@@ -14,15 +14,21 @@ const PROBLEMS = {
   422: 'The request is well written but breaks a business rule.',
   428: 'If-Match is required and missing.',
   429: 'Too many requests. Try again after Retry-After seconds.',
+  503: 'The service is busy and gave up before doing the work. Try again after Retry-After seconds.',
 } as const;
 
 export type ProblemStatus = keyof typeof PROBLEMS;
+
+// What any route may answer, whatever it does: they all reach the database, and the
+// database may take too long.
+const ON_EVERY_ROUTE: readonly ProblemStatus[] = [503];
+const WITH_RETRY_AFTER: readonly ProblemStatus[] = [429, 503];
 
 // Documents the errors a route may answer, all in the format of problem details.
 export const ApiProblems = (...statuses: ProblemStatus[]): MethodDecorator & ClassDecorator =>
   applyDecorators(
     ApiExtraModels(ProblemDetailsResponse),
-    ...statuses.map((status) =>
+    ...[...new Set([...statuses, ...ON_EVERY_ROUTE])].map((status) =>
       ApiResponse({
         status,
         description: PROBLEMS[status],
@@ -31,7 +37,7 @@ export const ApiProblems = (...statuses: ProblemStatus[]): MethodDecorator & Cla
             schema: { $ref: getSchemaPath(ProblemDetailsResponse) },
           },
         },
-        ...(status === 429
+        ...(WITH_RETRY_AFTER.includes(status)
           ? {
               headers: {
                 'Retry-After': {

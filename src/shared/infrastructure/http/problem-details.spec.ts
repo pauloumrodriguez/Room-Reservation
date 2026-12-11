@@ -12,6 +12,7 @@ import { TooManyAttemptsError } from '../../../modules/iam/domain/errors/too-man
 import { UnauthenticatedError } from '../../../modules/iam/domain/errors/unauthenticated.error';
 import { DomainError } from '../../domain/domain-error';
 import { RuleViolationsError } from '../../domain/rule-violations-error';
+import { DatabaseBusyError } from '../database/database-busy.error';
 import { problemFrom, toProblemDetails } from './problem-details';
 import { RequestValidationError } from './request-validation.error';
 
@@ -46,6 +47,15 @@ describe('problemFrom', () => {
       code: 'TOO_MANY_ATTEMPTS',
       detail: new TooManyAttemptsError(120).message,
       headers: { 'Retry-After': '120' },
+    });
+  });
+
+  it('asks the client to try again in a moment when the database took too long', () => {
+    expect(problemFrom(new DatabaseBusyError())).toEqual({
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      detail: 'The service is busy. Try again in a moment.',
+      headers: { 'Retry-After': '1' },
     });
   });
 

@@ -4,6 +4,13 @@ export const CHECK_VIOLATION = '23514';
 export const EXCLUSION_VIOLATION = '23P01';
 export const UNIQUE_VIOLATION = '23505';
 
+// lock_timeout and statement_timeout, as PostgreSQL reports them.
+const LOCK_NOT_AVAILABLE = '55P03';
+const QUERY_CANCELED = '57014';
+// Prisma closed a transaction that outlived its limit, or found no free connection to
+// start one in the time it had.
+const TRANSACTION_API_ERROR = 'P2028';
+
 // Prisma has no error code of its own for some PostgreSQL errors, such as a
 // violated EXCLUDE constraint. It wraps them, and the SQLSTATE stays in the
 // error of the driver adapter.
@@ -11,6 +18,22 @@ export function postgresErrorCode(error: unknown): string | undefined {
   const code = driverCauseOf(error)?.originalCode;
 
   return typeof code === 'string' ? code : undefined;
+}
+
+// Whether the database gave up because of time, and not because of what was asked:
+// the same request may well succeed a moment later.
+export function ranOutOfTime(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) {
+    return false;
+  }
+
+  const sqlState = postgresErrorCode(error);
+
+  return (
+    error.code === TRANSACTION_API_ERROR ||
+    sqlState === LOCK_NOT_AVAILABLE ||
+    sqlState === QUERY_CANCELED
+  );
 }
 
 // Which unique index refused a duplicate value, such as users_email_uq. The name

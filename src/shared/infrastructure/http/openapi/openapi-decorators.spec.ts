@@ -94,10 +94,22 @@ describe('OpenAPI decorators', () => {
       });
     });
 
-    it('tells when to try again on 429', () => {
-      expect(responsesOf('/things')['429']).toMatchObject({
+    it.each(['429', '503'])('tells when to try again on %s', (status) => {
+      expect(responsesOf('/things')[status]).toMatchObject({
         headers: { 'Retry-After': { schema: { type: 'integer' } } },
       });
+    });
+
+    it('documents 503 on every route, which none has to ask for', () => {
+      expect(responsesOf('/things')['503']).toMatchObject({
+        description: expect.stringContaining('busy') as string,
+        content: {
+          'application/problem+json': {
+            schema: { $ref: '#/components/schemas/ProblemDetails' },
+          },
+        },
+      });
+      expect(Object.keys(responsesOf('/things')).sort()).toEqual(['200', '400', '429', '503']);
     });
   });
 

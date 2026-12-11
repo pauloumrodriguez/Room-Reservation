@@ -35,7 +35,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 
-import { API_PREFIX } from '../../../../configure-app';
+import { API_PREFIX } from '../../../../shared/infrastructure/http/api-prefix';
 import type { PageResponse } from '../../../../shared/infrastructure/http/page-query';
 import {
   PageQuery,

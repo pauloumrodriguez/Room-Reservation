@@ -13,15 +13,15 @@ const PROBLEMS = {
   412: 'If-Match does not match the current version.',
   422: 'The request is well written but breaks a business rule.',
   428: 'If-Match is required and missing.',
-  429: 'Too many requests. Try again after Retry-After seconds.',
+  429: 'Too many requests, or too many login attempts. Try again after Retry-After seconds.',
   503: 'The service is busy and gave up before doing the work. Try again after Retry-After seconds.',
 } as const;
 
 export type ProblemStatus = keyof typeof PROBLEMS;
 
-// What any route may answer, whatever it does: they all reach the database, and the
-// database may take too long.
-const ON_EVERY_ROUTE: readonly ProblemStatus[] = [503];
+// What any route may answer, whatever it does: they all count against the request
+// limit, and they all reach the database, which may take too long.
+const ON_EVERY_ROUTE: readonly ProblemStatus[] = [429, 503];
 const WITH_RETRY_AFTER: readonly ProblemStatus[] = [429, 503];
 
 // Documents the errors a route may answer, all in the format of problem details.
@@ -42,6 +42,7 @@ export const ApiProblems = (...statuses: ProblemStatus[]): MethodDecorator & Cla
               headers: {
                 'Retry-After': {
                   description: 'Seconds to wait before trying again.',
+                  required: true,
                   schema: { type: 'integer' },
                 },
               },

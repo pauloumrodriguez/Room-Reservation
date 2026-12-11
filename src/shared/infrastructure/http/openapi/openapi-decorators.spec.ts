@@ -1,7 +1,8 @@
 import { Controller, Get, type INestApplication } from '@nestjs/common';
-import { ApiProperty, type OpenAPIObject } from '@nestjs/swagger';
+import { ApiOkResponse, ApiProperty, type OpenAPIObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 
+import { API_PREFIX } from '../api-prefix';
 import { ApiPageResponse } from './api-page-response.decorator';
 import { ApiProblems } from './api-problems.decorator';
 import { buildOpenApiDocument } from './openapi-document';
@@ -20,14 +21,25 @@ class ThingSummaryResponse {
 class ThingsController {
   @Get()
   @ApiPageResponse(ThingResponse)
-  @ApiProblems(400, 429)
+  @ApiProblems(400)
   list(): void {
     return undefined;
   }
 
   @Get('mixed')
   @ApiPageResponse(ThingResponse, ThingSummaryResponse)
+  @ApiProblems(429)
   mixed(): void {
+    return undefined;
+  }
+}
+
+// Outside the prefix of the API, as /health is.
+@Controller('status')
+class StatusController {
+  @Get()
+  @ApiOkResponse({ type: ThingSummaryResponse })
+  read(): void {
     return undefined;
   }
 }
@@ -38,10 +50,11 @@ describe('OpenAPI decorators', () => {
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
-      controllers: [ThingsController],
+      controllers: [ThingsController, StatusController],
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.setGlobalPrefix(API_PREFIX, { exclude: ['status'] });
     document = buildOpenApiDocument(app);
   });
 
@@ -50,7 +63,7 @@ describe('OpenAPI decorators', () => {
   });
 
   const responsesOf = (path: string): Record<string, unknown> =>
-    document.paths[path]?.get?.responses ?? {};
+    document.paths[path === '/status' ? path : `/${API_PREFIX}${path}`]?.get?.responses ?? {};
 
   describe('buildOpenApiDocument', () => {
     it('names the API and its version', () => {
@@ -64,6 +77,55 @@ describe('OpenAPI decorators', () => {
         scheme: 'bearer',
         bearerFormat: 'JWT',
       });
+    });
+
+    it('gives every response under the prefix of the API the three RateLimit headers', () => {
+      const headers = {
+        'RateLimit-Limit': { $ref: '#/components/headers/RateLimit-Limit' },
+        'RateLimit-Remaining': { $ref: '#/components/headers/RateLimit-Remaining' },
+        'RateLimit-Reset': { $ref: '#/components/headers/RateLimit-Reset' },
+      };
+
+      expect(responsesOf('/things')).toMatchObject({
+        '200': { headers },
+        '400': { headers },
+        '429': { headers },
+        '503': { headers },
+      });
+      expect(responsesOf('/things/mixed')).toMatchObject({ '200': { headers } });
+    });
+
+    it('keeps the headers a response already had', () => {
+      expect(responsesOf('/things')['429']).toMatchObject({
+        headers: {
+          'Retry-After': { schema: { type: 'integer' } },
+          'RateLimit-Reset': { $ref: '#/components/headers/RateLimit-Reset' },
+        },
+      });
+    });
+
+    it('describes the RateLimit headers once, as integers no response comes without', () => {
+      expect(document.components?.headers).toEqual({
+        'RateLimit-Limit': {
+          description: expect.stringContaining('120') as string,
+          required: true,
+          schema: { type: 'integer' },
+        },
+        'RateLimit-Remaining': {
+          description: expect.any(String) as string,
+          required: true,
+          schema: { type: 'integer' },
+        },
+        'RateLimit-Reset': {
+          description: expect.stringContaining('Seconds') as string,
+          required: true,
+          schema: { type: 'integer' },
+        },
+      });
+    });
+
+    it('leaves the routes outside the prefix as they are', () => {
+      expect(responsesOf('/status')['200']).not.toHaveProperty('headers');
     });
 
     it('describes problem details once, as RFC 9457 with the code and the traceId', () => {
@@ -84,7 +146,7 @@ describe('OpenAPI decorators', () => {
 
   describe('ApiProblems', () => {
     it('documents each status as application/problem+json', () => {
-      expect(responsesOf('/things')['400']).toEqual({
+      expect(responsesOf('/things')['400']).toMatchObject({
         description: expect.stringContaining('badly written') as string,
         content: {
           'application/problem+json': {
@@ -94,15 +156,18 @@ describe('OpenAPI decorators', () => {
       });
     });
 
-    it.each(['429', '503'])('tells when to try again on %s', (status) => {
+    it.each(['429', '503'])('tells when to try again on %s, always', (status) => {
       expect(responsesOf('/things')[status]).toMatchObject({
-        headers: { 'Retry-After': { schema: { type: 'integer' } } },
+        headers: { 'Retry-After': { required: true, schema: { type: 'integer' } } },
       });
     });
 
-    it('documents 503 on every route, which none has to ask for', () => {
-      expect(responsesOf('/things')['503']).toMatchObject({
-        description: expect.stringContaining('busy') as string,
+    it.each([
+      ['429', 'Too many requests'],
+      ['503', 'busy'],
+    ])('documents %s on every route, which none has to ask for', (status, meaning) => {
+      expect(responsesOf('/things')[status]).toMatchObject({
+        description: expect.stringContaining(meaning) as string,
         content: {
           'application/problem+json': {
             schema: { $ref: '#/components/schemas/ProblemDetails' },
@@ -110,6 +175,10 @@ describe('OpenAPI decorators', () => {
         },
       });
       expect(Object.keys(responsesOf('/things')).sort()).toEqual(['200', '400', '429', '503']);
+    });
+
+    it('documents once a status that a route asks for and every route already has', () => {
+      expect(Object.keys(responsesOf('/things/mixed')).sort()).toEqual(['200', '429', '503']);
     });
   });
 

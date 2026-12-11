@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { AppModule } from './app.module';
 import { loadAppConfig } from './config/app-config';
@@ -17,7 +18,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const config = loadAppConfig(process.env);
-  const app = await NestFactory.create(AppModule.register(config));
+  const app = await NestFactory.create<NestExpressApplication>(AppModule.register(config));
   configureApp(app);
 
   // Before the first request: the API refuses to serve as a role that can step around

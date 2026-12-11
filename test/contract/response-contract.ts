@@ -1,3 +1,5 @@
+import type { OutgoingHttpHeaders } from 'node:http';
+
 import type { OpenAPIObject } from '@nestjs/swagger';
 import { Ajv, type ErrorObject, type ValidateFunction } from 'ajv';
 import addFormats from 'ajv-formats';
@@ -8,6 +10,19 @@ export interface ObservedResponse {
   status: number;
   contentType: string | undefined;
   body: string;
+  // As Node gives them: the names in lower case.
+  headers?: OutgoingHttpHeaders;
+}
+
+interface DocumentedHeader {
+  $ref?: string;
+  required?: boolean;
+  schema?: { type?: string };
+}
+
+interface DocumentedResponse {
+  content?: Record<string, { schema?: unknown }>;
+  headers?: Record<string, DocumentedHeader>;
 }
 
 interface Route {
@@ -15,18 +30,22 @@ interface Route {
   template: string;
   pattern: RegExp;
   fixedSegments: number;
-  responses: Record<string, { content?: Record<string, { schema?: unknown }> }>;
+  responses: Record<string, DocumentedResponse>;
 }
 
 const DOCUMENT_ID = 'openapi.json';
+const HEADER_REFERENCE = '#/components/headers/';
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
+const INTEGER = /^\d+$/;
 
 // Checks a real response against the OpenAPI document: the route and the status must
-// be documented, the content type must be the documented one, and the body must match
-// its schema. Answers the violations it finds, one line each.
+// be documented, the content type must be the documented one, the body must match its
+// schema, and the headers the document requires must be there. Answers the violations
+// it finds, one line each.
 export class ResponseContract {
   private readonly ajv: Ajv;
   private readonly routes: Route[];
+  private readonly sharedHeaders: Record<string, DocumentedHeader>;
   private readonly validators = new Map<string, ValidateFunction>();
 
   constructor(document: OpenAPIObject) {
@@ -34,6 +53,7 @@ export class ResponseContract {
     addFormats(this.ajv);
     this.ajv.addSchema({ $id: DOCUMENT_ID, components: toJsonSchema(document.components ?? {}) });
     this.routes = routesOf(document);
+    this.sharedHeaders = (document.components?.headers ?? {}) as Record<string, DocumentedHeader>;
   }
 
   check(response: ObservedResponse): string[] {
@@ -55,6 +75,40 @@ export class ResponseContract {
       return [`${where}: status not documented`];
     }
 
+    return [
+      ...this.checkHeaders(where, documented, response.headers ?? {}),
+      ...this.checkBody(where, documented, response),
+    ];
+  }
+
+  // A header the document requires must come, and one it calls an integer must be one.
+  private checkHeaders(
+    where: string,
+    documented: DocumentedResponse,
+    headers: OutgoingHttpHeaders,
+  ): string[] {
+    return Object.entries(documented.headers ?? {}).flatMap(([name, header]) => {
+      const { required, schema } =
+        header.$ref === undefined
+          ? header
+          : (this.sharedHeaders[header.$ref.replace(HEADER_REFERENCE, '')] ?? {});
+      const value = headers[name.toLowerCase()];
+
+      if (value === undefined) {
+        return required === true ? [`${where}: header ${name} is missing`] : [];
+      }
+
+      return schema?.type === 'integer' && !INTEGER.test(String(value))
+        ? [`${where}: header ${name} is not an integer`]
+        : [];
+    });
+  }
+
+  private checkBody(
+    where: string,
+    documented: DocumentedResponse,
+    response: ObservedResponse,
+  ): string[] {
     const contents = documented.content ?? {};
 
     if (response.body === '') {

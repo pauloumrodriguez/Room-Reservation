@@ -10,8 +10,10 @@ const violations: string[] = [];
 // Watches every response the app sends and keeps those that break the OpenAPI
 // document. The test that made the request still gets the response untouched;
 // assert-response-contract.ts fails the file at the end if anything was kept.
+// Call it before configureApp, so it also sees what a middleware of the app answers
+// by itself. The document is read on the first request, when the app has its routes.
 export function recordResponsesAgainstContract(app: INestApplication): void {
-  const contract = new ResponseContract(buildOpenApiDocument(app));
+  let contract: ResponseContract | undefined;
 
   app.use(
     (
@@ -40,6 +42,7 @@ export function recordResponsesAgainstContract(app: INestApplication): void {
       response.on('finish', () => {
         const contentType = response.getHeader('content-type');
 
+        contract ??= new ResponseContract(buildOpenApiDocument(app));
         violations.push(
           ...contract.check({
             method: request.method ?? '',
@@ -47,6 +50,7 @@ export function recordResponsesAgainstContract(app: INestApplication): void {
             status: response.statusCode,
             contentType: typeof contentType === 'string' ? contentType : undefined,
             body: Buffer.concat(chunks).toString('utf8'),
+            headers: response.getHeaders(),
           }),
         );
       });

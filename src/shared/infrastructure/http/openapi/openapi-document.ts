@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 
+import { API_PREFIX } from '../api-prefix';
+import { REQUEST_LIMITS } from '../request-limit.middleware';
 import { ProblemDetailsResponse } from './problem-details.response';
 
 export const OPENAPI_UI_PATH = 'docs';
@@ -10,7 +12,35 @@ const DESCRIPTION = [
   'Meeting room bookings for the companies of a shared corporate building.',
   'Every route but login, refresh and health takes an access token from POST /api/v1/auth/login.',
   'Dates and times go in with an offset and come back in UTC. Every response carries X-Request-Id, which errors repeat as traceId.',
+  'Requests under /api/v1 are limited per user and per address, and the RateLimit headers of each response say what is left.',
 ].join(' ');
+
+const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
+
+type Headers = NonNullable<NonNullable<OpenAPIObject['components']>['headers']>;
+
+// What the request limit (request-limit.middleware.ts) writes in every response.
+const RATE_LIMIT_HEADERS: Headers = {
+  'RateLimit-Limit': {
+    description: [
+      `Requests the caller may send in each window of ${String(REQUEST_LIMITS.windowSeconds)} seconds:`,
+      `${String(REQUEST_LIMITS.perUser)} with a valid access token, counted by user,`,
+      `and ${String(REQUEST_LIMITS.perAddress)} without one, counted by address.`,
+    ].join(' '),
+    required: true,
+    schema: { type: 'integer' },
+  },
+  'RateLimit-Remaining': {
+    description: 'Requests the caller still has in the current window.',
+    required: true,
+    schema: { type: 'integer' },
+  },
+  'RateLimit-Reset': {
+    description: 'Seconds until the window turns and the count starts again.',
+    required: true,
+    schema: { type: 'integer' },
+  },
+};
 
 // The OpenAPI document of every route the application has. It reads the decorators of
 // the controllers only: building it neither starts the server nor reaches the database.
@@ -22,7 +52,39 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'bearer')
     .build();
 
-  return SwaggerModule.createDocument(app, config, { extraModels: [ProblemDetailsResponse] });
+  return withRateLimitHeaders(
+    SwaggerModule.createDocument(app, config, { extraModels: [ProblemDetailsResponse] }),
+  );
+}
+
+// The request limit answers before any controller, so no decorator of a route knows
+// about it. Every response under the prefix of the API gets the three headers here,
+// described once in the components of the document.
+function withRateLimitHeaders(document: OpenAPIObject): OpenAPIObject {
+  const references = Object.fromEntries(
+    Object.keys(RATE_LIMIT_HEADERS).map((name) => [name, { $ref: `#/components/headers/${name}` }]),
+  );
+
+  for (const [path, item] of Object.entries(document.paths)) {
+    if (!path.startsWith(`/${API_PREFIX}/`)) {
+      continue;
+    }
+
+    for (const method of HTTP_METHODS) {
+      for (const response of Object.values(item[method]?.responses ?? {})) {
+        if (response !== undefined && !('$ref' in response)) {
+          response.headers = { ...response.headers, ...references };
+        }
+      }
+    }
+  }
+
+  document.components = {
+    ...document.components,
+    headers: { ...document.components?.headers, ...RATE_LIMIT_HEADERS },
+  };
+
+  return document;
 }
 
 // Swagger UI at /docs and the document at /docs/openapi.json, outside /api/v1 and open

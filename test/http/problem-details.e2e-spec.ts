@@ -1,15 +1,18 @@
-import { Body, Controller, Get, type INestApplication, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { IsEmail, IsString, MinLength } from 'class-validator';
 import request from 'supertest';
-import type { App } from 'supertest/types';
 
+import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/configure-app';
 import { BookingConflictError } from '../../src/modules/booking/domain/errors/booking-conflict.error';
 import { BookingTooShortError } from '../../src/modules/booking/domain/errors/booking-too-short.error';
 import { RoomInactiveError } from '../../src/modules/booking/domain/errors/room-inactive.error';
 import { TooManyAttemptsError } from '../../src/modules/iam/domain/errors/too-many-attempts.error';
 import { RuleViolationsError } from '../../src/shared/domain/rule-violations-error';
+import { Public } from '../../src/shared/infrastructure/http/public.decorator';
+import { testAppConfig } from '../test-app-config';
 
 class SignUpBody {
   @IsEmail()
@@ -21,6 +24,7 @@ class SignUpBody {
 }
 
 // A controller that exists only in this test, to exercise the HTTP conventions.
+@Public()
 @Controller('conventions')
 class ConventionsController {
   @Post()
@@ -50,14 +54,15 @@ class ConventionsController {
 }
 
 describe('Error responses (RFC 9457) and request validation', () => {
-  let app: INestApplication<App>;
+  let app: NestExpressApplication;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.register(testAppConfig())],
       controllers: [ConventionsController],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestExpressApplication>();
     app.useLogger(false);
     configureApp(app);
     await app.init();

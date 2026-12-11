@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { OpenAPIObject } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import type { App } from 'supertest/types';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
 import { buildOpenApiDocument } from '../src/shared/infrastructure/http/openapi/openapi-document';
+import { testAppConfig } from './test-app-config';
 
 // Every route of the API with the error statuses that the tables of docs/03 give it.
 // A route added to a controller without being added here, or documented with other
@@ -44,8 +44,11 @@ const ERRORS_BY_OPERATION: Readonly<Record<string, readonly number[]>> = {
 };
 
 // What docs/03 gives to every route of /api/v1 at once, instead of repeating it in each
-// row of its tables: they all reach the database, which may take too long.
-const ERRORS_OF_EVERY_API_ROUTE = [503];
+// row of its tables: they all count against the request limit, and they all reach the
+// database, which may take too long.
+const ERRORS_OF_EVERY_API_ROUTE = [429, 503];
+
+const RATE_LIMIT_HEADERS = ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'];
 
 const PUBLIC_OPERATIONS = ['GET /health', 'POST /api/v1/auth/login', 'POST /api/v1/auth/refresh'];
 
@@ -55,7 +58,10 @@ interface Operation {
   key: string;
   summary?: string;
   security?: unknown[];
-  responses: Record<string, { content?: Record<string, { schema?: { $ref?: string } }> }>;
+  responses: Record<
+    string,
+    { content?: Record<string, { schema?: { $ref?: string } }>; headers?: Record<string, unknown> }
+  >;
 }
 
 function operationsOf(document: OpenAPIObject): Operation[] {
@@ -77,23 +83,17 @@ function statusesOf(operation: Operation): number[] {
 }
 
 describe('OpenAPI document', () => {
-  let app: INestApplication<App>;
+  let app: NestExpressApplication;
   let document: OpenAPIObject;
   let operations: Operation[];
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       // The document comes from the routes alone: the database is never reached.
-      imports: [
-        AppModule.register({
-          port: 0,
-          databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
-          jwtSecret: 'a-secret-for-the-e2e-tests-only-32+',
-        }),
-      ],
+      imports: [AppModule.register(testAppConfig())],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestExpressApplication>();
     configureApp(app);
     await app.init();
 
@@ -118,9 +118,29 @@ describe('OpenAPI document', () => {
 
       expect(
         statusesOf(operation ?? { key, responses: {} }).filter((status) => status >= 400),
-      ).toEqual(key.includes(' /api/v1/') ? [...errors, ...ERRORS_OF_EVERY_API_ROUTE] : errors);
+      ).toEqual(
+        key.includes(' /api/v1/')
+          ? [...new Set([...errors, ...ERRORS_OF_EVERY_API_ROUTE])].sort((a, b) => a - b)
+          : errors,
+      );
     },
   );
+
+  it('gives the RateLimit headers to every response of /api/v1, and to no other', () => {
+    for (const operation of operations) {
+      for (const [status, response] of Object.entries(operation.responses)) {
+        expect({
+          key: operation.key,
+          status,
+          headers: RATE_LIMIT_HEADERS.filter((name) => response.headers?.[name] !== undefined),
+        }).toEqual({
+          key: operation.key,
+          status,
+          headers: operation.key.includes(' /api/v1/') ? RATE_LIMIT_HEADERS : [],
+        });
+      }
+    }
+  });
 
   it('gives every operation a summary and exactly one success response', () => {
     const withoutSummary = operations.filter((operation) => (operation.summary ?? '') === '');

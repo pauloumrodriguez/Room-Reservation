@@ -18,7 +18,7 @@ import {
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const NOW = new Date('2026-11-30T12:00:00Z');
 const NEW_ROOM_ID = '30000000-0000-4000-8000-000000000011';
@@ -28,13 +28,15 @@ const NEW_ROOM_ID = '30000000-0000-4000-8000-000000000011';
 // breaks, never as a 500.
 describe('CHECK violations', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
   });
 
   beforeEach(async () => {
@@ -43,6 +45,7 @@ describe('CHECK violations', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

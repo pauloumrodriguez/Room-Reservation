@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '../../../src/generated/prisma/client'
 import { CompanyOutOfReachError } from '../../../src/shared/infrastructure/database/company-out-of-reach.error';
 import { InactiveActorError } from '../../../src/shared/infrastructure/database/inactive-actor.error';
 import { MissingTenantContextError } from '../../../src/shared/infrastructure/database/missing-tenant-context.error';
+import { postgresErrorCode } from '../../../src/shared/infrastructure/database/postgres-error-code';
 import {
   TenantContext,
   type Tenant,
@@ -21,11 +22,12 @@ import {
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
 const DEACTIVATED_AT = new Date('2030-06-01T12:00:00Z');
+const PERMISSION_DENIED = '42501';
 
 interface SessionInfo {
   currentUser: string;
@@ -36,15 +38,17 @@ interface SessionInfo {
 
 describe('TenantDatabase', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
 
   beforeAll(() => {
+    prisma = connect();
     // A single connection makes every transaction reuse the same session,
     // which is what lets the leak test below see a value that stuck to it.
-    prisma = connect({ maxConnections: 1 });
+    api = connectAsApi({ maxConnections: 1 });
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
   });
 
   beforeEach(async () => {
@@ -53,6 +57,7 @@ describe('TenantDatabase', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
@@ -97,10 +102,10 @@ describe('TenantDatabase', () => {
   it('leaves nothing behind on the connection once the transaction ends', async () => {
     await context.run(ACME_EMPLOYEE, () => database.transaction((tx) => readSession(tx)));
 
-    const session = await readSession(prisma);
+    const session = await readSession(api);
 
     expect(session).toEqual([
-      { currentUser: 'postgres', userId: null, companyId: null, role: null },
+      { currentUser: 'app_api', userId: null, companyId: null, role: null },
     ]);
   });
 
@@ -112,23 +117,23 @@ describe('TenantDatabase', () => {
     expect(companies).toEqual([{ name: 'Acme' }]);
   });
 
-  it('runs anonymous work as app_user with no tenant, even inside a tenant context', async () => {
+  it('runs anonymous work as app_auth with no tenant, even inside a tenant context', async () => {
     const session = await context.run(ACME_EMPLOYEE, () =>
       database.anonymousTransaction((tx) => readSession(tx)),
     );
 
     expect(session).toEqual([
-      { currentUser: 'app_user', userId: null, companyId: null, role: null },
+      { currentUser: 'app_auth', userId: null, companyId: null, role: null },
     ]);
   });
 
-  it('lets anonymous work see no company and no user', async () => {
-    const rows = await database.anonymousTransaction(async (tx) => ({
-      companies: await tx.company.count(),
-      users: await tx.user.count(),
-    }));
+  it.each<[string, (tx: Prisma.TransactionClient) => Promise<unknown>]>([
+    ['companies', (tx) => tx.company.count()],
+    ['users', (tx) => tx.user.count()],
+  ])('keeps anonymous work away from %s', async (_table, read) => {
+    const refusal = await database.anonymousTransaction(read).catch((error: unknown) => error);
 
-    expect(rows).toEqual({ companies: 0, users: 0 });
+    expect(postgresErrorCode(refusal)).toBe(PERMISSION_DENIED);
   });
 
   it('lets the BUILDING_ADMIN see every company', async () => {
@@ -142,28 +147,16 @@ describe('TenantDatabase', () => {
   });
 
   describe('the caller', () => {
-    // Arrange and assert through a pool of their own: the pool under test has a single
-    // connection, which a transaction held open keeps busy.
-    let admin: PrismaClient;
-
-    beforeAll(() => {
-      admin = connect({ maxConnections: 2 });
-    });
-
-    afterAll(async () => {
-      await admin.$disconnect();
-    });
-
     // Async functions, so the update starts when called: a Prisma query waits for an await.
     const deactivateUser = async (id: string): Promise<void> => {
-      await admin.user.update({
+      await prisma.user.update({
         where: { id },
         data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
       });
     };
 
     const deactivateCompany = async (id: string): Promise<void> => {
-      await admin.company.update({
+      await prisma.company.update({
         where: { id },
         data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
       });
@@ -230,7 +223,7 @@ describe('TenantDatabase', () => {
       await waitUntil(() => started);
 
       const deactivation = deactivateUser(ACME_ORGANIZER_ID);
-      await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
 
       workDone.open();
       await work;
@@ -252,7 +245,7 @@ describe('TenantDatabase', () => {
       await waitUntil(() => started);
 
       const deactivation = deactivateCompany(ACME_ID);
-      await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
 
       workDone.open();
       await work;
@@ -284,7 +277,7 @@ describe('TenantDatabase', () => {
         const deactivationDone = gate();
         let deactivated = false;
 
-        const deactivation = admin.$transaction(async (tx) => {
+        const deactivation = prisma.$transaction(async (tx) => {
           await deactivate(tx);
           deactivated = true;
           await deactivationDone.opened;
@@ -292,7 +285,7 @@ describe('TenantDatabase', () => {
         await waitUntil(() => deactivated);
 
         const refused = transactionOf(ACME_EMPLOYEE).catch((error: unknown) => error);
-        await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+        await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
 
         deactivationDone.open();
         await deactivation;

@@ -19,10 +19,11 @@ import {
   BUILDING_ADMIN,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 describe('PrismaUserReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let users: PrismaUserReader;
 
@@ -31,13 +32,15 @@ describe('PrismaUserReader', () => {
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    users = new PrismaUserReader(new TenantDatabase(prisma, context));
+    users = new PrismaUserReader(new TenantDatabase(api, context));
     await clearDatabase(prisma);
     await seedBuilding(prisma);
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

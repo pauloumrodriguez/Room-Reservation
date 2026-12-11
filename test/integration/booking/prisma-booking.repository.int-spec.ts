@@ -23,7 +23,7 @@ import {
   SMALL_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-11-30T12:00:00Z');
@@ -80,6 +80,7 @@ const UNKNOWN_BOOKING = '40000000-0000-4000-8000-000000000099';
 
 describe('PrismaBookingRepository', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let repository: PrismaBookingRepository;
@@ -98,8 +99,9 @@ describe('PrismaBookingRepository', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     repository = new PrismaBookingRepository(database);
   });
 
@@ -109,6 +111,7 @@ describe('PrismaBookingRepository', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

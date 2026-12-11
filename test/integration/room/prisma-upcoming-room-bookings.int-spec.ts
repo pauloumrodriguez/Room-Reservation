@@ -1,9 +1,12 @@
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { PrismaUpcomingRoomBookings } from '../../../src/modules/room/infrastructure/prisma-upcoming-room-bookings';
+import { postgresErrorCode } from '../../../src/shared/infrastructure/database/postgres-error-code';
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { insertBookings } from '../booking-rows';
 import {
+  ACME_ADMIN,
+  ACME_EMPLOYEE,
   ACME_GUEST_ID,
   ACME_ID,
   ACME_ORGANIZER_ID,
@@ -15,7 +18,7 @@ import {
   SMALL_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 // 10:00 in the building: the 09:30 booking has started, the later ones have not.
 const NOW = new Date('2026-12-01T13:00:00Z');
@@ -23,14 +26,16 @@ const BETA_GUEST_ID = '20000000-0000-4000-8000-000000000021';
 
 describe('PrismaUpcomingRoomBookings', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let bookings: PrismaUpcomingRoomBookings;
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     bookings = new PrismaUpcomingRoomBookings(database);
 
     await clearDatabase(prisma);
@@ -101,6 +106,7 @@ describe('PrismaUpcomingRoomBookings', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
@@ -138,5 +144,17 @@ describe('PrismaUpcomingRoomBookings', () => {
     await expect(
       asBuildingAdmin(() => bookings.countOverCapacity(MAIN_ROOM_ID, 3, NOW)),
     ).resolves.toBe(0);
+  });
+
+  // The count covers every company, and only the commands of a room need it.
+  it.each([
+    ['a company admin', ACME_ADMIN],
+    ['an employee', ACME_EMPLOYEE],
+  ])('refuses the count over a capacity to %s', async (_who, tenant) => {
+    const refusal = await context
+      .run(tenant, () => bookings.countOverCapacity(MAIN_ROOM_ID, 1, NOW))
+      .catch((error: unknown) => error);
+
+    expect(postgresErrorCode(refusal)).toBe('42501');
   });
 });

@@ -18,7 +18,7 @@ import {
   seedBuilding,
   SMALL_ROOM_ID,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 // The local day 2026-12-01 in the building, from midnight to midnight.
 const DAY_START = new Date('2026-12-01T03:00:00Z');
@@ -69,13 +69,15 @@ const betaReviewSummary = {
 
 describe('PrismaAvailabilityReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let reader: PrismaAvailabilityReader;
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    reader = new PrismaAvailabilityReader(new TenantDatabase(prisma, context));
+    reader = new PrismaAvailabilityReader(new TenantDatabase(api, context));
 
     await clearDatabase(prisma);
     await seedBuilding(prisma);
@@ -134,6 +136,7 @@ describe('PrismaAvailabilityReader', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

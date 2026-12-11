@@ -24,7 +24,7 @@ import {
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -34,6 +34,7 @@ const BOOKING_ID = '40000000-0000-4000-8000-000000000001';
 // room first goes ahead; the other one waits and then decides on what the first left.
 describe('Booking commands and room changes', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let createBooking: CreateBookingHandler;
@@ -42,8 +43,9 @@ describe('Booking commands and room changes', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     roomRepository = new PrismaRoomRepository(database);
     const clock = { now: () => NOW };
 
@@ -70,6 +72,7 @@ describe('Booking commands and room changes', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

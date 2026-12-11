@@ -6,13 +6,14 @@ import {
 } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_ADMIN, ACME_ID, BETA_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const GAMMA_ID = '10000000-0000-4000-8000-000000000003';
 const CREATED_AT = new Date('2026-11-30T12:00:00Z');
 
 describe('PrismaCompanyReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let companies: PrismaCompanyReader;
 
@@ -21,8 +22,9 @@ describe('PrismaCompanyReader', () => {
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    companies = new PrismaCompanyReader(new TenantDatabase(prisma, context));
+    companies = new PrismaCompanyReader(new TenantDatabase(api, context));
     await clearDatabase(prisma);
     await seedBuilding(prisma);
     await prisma.company.create({
@@ -37,6 +39,7 @@ describe('PrismaCompanyReader', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

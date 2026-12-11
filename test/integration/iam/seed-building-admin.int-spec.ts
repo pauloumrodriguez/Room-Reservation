@@ -5,7 +5,7 @@ import { TenantContext } from '../../../src/shared/infrastructure/database/tenan
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { UuidV7Generator } from '../../../src/shared/infrastructure/uuid-v7-generator';
 import { seedBuilding } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const ADMIN = {
   name: 'First Admin',
@@ -15,14 +15,16 @@ const ADMIN = {
 
 describe('seedBuildingAdmin', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let seed: (admin: typeof ADMIN) => ReturnType<typeof seedBuildingAdmin>;
   // The cheapest Argon2id cost keeps the test fast; the real seed uses the OWASP cost.
   const passwords = new Argon2PasswordHasher({ memory: 8, passes: 1, parallelism: 1 });
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     const context = new TenantContext();
-    const database = new TenantDatabase(prisma, context);
+    const database = new TenantDatabase(api, context);
     seed = (admin) =>
       seedBuildingAdmin(admin, { database, context, passwords, ids: new UuidV7Generator() });
   });
@@ -33,6 +35,7 @@ describe('seedBuildingAdmin', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

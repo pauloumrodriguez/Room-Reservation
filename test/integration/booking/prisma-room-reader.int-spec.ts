@@ -14,7 +14,7 @@ import {
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -22,6 +22,7 @@ const UNKNOWN_ROOM_ID = '30000000-0000-4000-8000-000000000099';
 
 describe('PrismaRoomReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let rooms: PrismaRoomReader;
@@ -29,8 +30,9 @@ describe('PrismaRoomReader', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     rooms = new PrismaRoomReader(database);
     roomRepository = new PrismaRoomRepository(database);
   });
@@ -41,6 +43,7 @@ describe('PrismaRoomReader', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

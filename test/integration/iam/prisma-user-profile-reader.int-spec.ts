@@ -10,22 +10,25 @@ import {
   BUILDING_ADMIN,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 describe('PrismaUserProfileReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let profiles: PrismaUserProfileReader;
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    profiles = new PrismaUserProfileReader(new TenantDatabase(prisma, context));
+    profiles = new PrismaUserProfileReader(new TenantDatabase(api, context));
     await clearDatabase(prisma);
     await seedBuilding(prisma);
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

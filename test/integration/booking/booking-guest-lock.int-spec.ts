@@ -26,7 +26,7 @@ import {
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -38,6 +38,7 @@ const BOOKING_ID = '40000000-0000-4000-8000-000000000001';
 // booking once he is gone.
 describe('Booking guests and their deactivation', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let createBooking: CreateBookingHandler;
@@ -57,8 +58,9 @@ describe('Booking guests and their deactivation', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     bookings = new PrismaBookingRepository(database);
 
     createBooking = new CreateBookingHandler(
@@ -85,6 +87,7 @@ describe('Booking guests and their deactivation', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

@@ -9,7 +9,7 @@ import type { Clock } from '../../src/shared/application/clock';
 import type { Actor } from '../../src/shared/domain/actor';
 import { SystemClock } from '../../src/shared/infrastructure/system-clock';
 import { recordResponsesAgainstContract } from '../contract/record-responses';
-import { testDatabaseUrl } from './test-database-url';
+import { apiDatabaseUrl } from './test-database-url';
 
 const JWT_SECRET = 'a-secret-for-the-integration-tests-only';
 
@@ -19,12 +19,12 @@ export const NOW = new Date('2030-06-01T12:00:00Z');
 
 const fixedClock: Clock = { now: () => new Date(NOW) };
 
-// The whole API, as main.ts builds it, against the test database and on the fixed
-// clock. Every response is also checked against the OpenAPI document (test/contract).
+// The whole API, as main.ts builds it, signed in to the test database as app_api and on
+// the fixed clock. Every response is also checked against the OpenAPI document (test/contract).
 export async function startApp(): Promise<INestApplication<App>> {
   const moduleRef = await Test.createTestingModule({
     imports: [
-      AppModule.register({ port: 0, databaseUrl: testDatabaseUrl(), jwtSecret: JWT_SECRET }),
+      AppModule.register({ port: 0, databaseUrl: apiDatabaseUrl(), jwtSecret: JWT_SECRET }),
     ],
   })
     .overrideProvider(SystemClock)

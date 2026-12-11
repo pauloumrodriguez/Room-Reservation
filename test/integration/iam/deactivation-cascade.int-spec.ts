@@ -29,7 +29,7 @@ import {
   SMALL_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const CREATED_AT = new Date('2026-11-30T12:00:00Z');
 // 10:00 in the building: the 09:30 booking has started, the later ones have not.
@@ -73,6 +73,7 @@ function booking(options: {
 
 describe('Deactivation cascades', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let bookings: PrismaBookingRepository;
@@ -114,8 +115,9 @@ describe('Deactivation cascades', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     bookings = new PrismaBookingRepository(database);
     refreshTokens = new PrismaRefreshTokenStore(database);
   });
@@ -173,6 +175,7 @@ describe('Deactivation cascades', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

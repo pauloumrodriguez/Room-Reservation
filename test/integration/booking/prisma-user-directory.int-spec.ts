@@ -12,21 +12,23 @@ import {
   BUILDING_ADMIN_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
 
 describe('PrismaUserDirectory', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let users: PrismaUserDirectory;
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     users = new PrismaUserDirectory(database);
   });
 
@@ -36,6 +38,7 @@ describe('PrismaUserDirectory', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

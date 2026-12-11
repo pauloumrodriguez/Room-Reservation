@@ -10,7 +10,7 @@ import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { Argon2PasswordHasher } from '../../../src/modules/iam/infrastructure/argon2-password-hasher';
 import { ACME_ID, ACME_ORGANIZER_ID, BUILDING_ADMIN_ID, seedBuilding } from '../seed';
 import { clearDatabase, connect } from '../test-database';
-import { testDatabaseUrl } from '../test-database-url';
+import { apiDatabaseUrl } from '../test-database-url';
 
 const JWT_SECRET = 'a-secret-for-the-integration-tests-only';
 const PASSWORD = 'correct horse battery staple';
@@ -36,7 +36,7 @@ describe('Authentication over HTTP', () => {
     prisma = connect();
     const moduleRef = await Test.createTestingModule({
       imports: [
-        AppModule.register({ port: 0, databaseUrl: testDatabaseUrl(), jwtSecret: JWT_SECRET }),
+        AppModule.register({ port: 0, databaseUrl: apiDatabaseUrl(), jwtSecret: JWT_SECRET }),
       ],
     }).compile();
 

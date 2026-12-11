@@ -8,7 +8,7 @@ import {
 } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_ADMIN, ACME_EMPLOYEE, ACME_ID, BETA_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NEW_ID = '10000000-0000-4000-8000-000000000003';
@@ -18,6 +18,7 @@ const LATER = new Date('2026-12-01T13:00:00Z');
 
 describe('PrismaCompanyRepository', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let companies: PrismaCompanyRepository;
@@ -27,8 +28,9 @@ describe('PrismaCompanyRepository', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     companies = new PrismaCompanyRepository(database);
   });
 
@@ -38,6 +40,7 @@ describe('PrismaCompanyRepository', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

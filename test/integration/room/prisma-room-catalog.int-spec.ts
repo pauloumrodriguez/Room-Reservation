@@ -3,7 +3,7 @@ import { PrismaRoomCatalog } from '../../../src/modules/room/infrastructure/pris
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { BETA_EMPLOYEE, CLOSED_ROOM_ID, MAIN_ROOM_ID, seedBuilding, SMALL_ROOM_ID } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const UNKNOWN_ROOM_ID = '30000000-0000-4000-8000-000000000099';
 
@@ -13,18 +13,21 @@ const CLOSED = { id: CLOSED_ROOM_ID, name: 'Closed', capacity: 6, isActive: fals
 
 describe('PrismaRoomCatalog', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let catalog: PrismaRoomCatalog;
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    catalog = new PrismaRoomCatalog(new TenantDatabase(prisma, context));
+    catalog = new PrismaRoomCatalog(new TenantDatabase(api, context));
     await clearDatabase(prisma);
     await seedBuilding(prisma);
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

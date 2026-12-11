@@ -7,7 +7,7 @@ import { PrismaRoomRepository } from '../../../src/modules/room/infrastructure/p
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_ADMIN, BUILDING_ADMIN, MAIN_ROOM_ID, seedBuilding } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -16,14 +16,16 @@ const UNKNOWN_ROOM_ID = '30000000-0000-4000-8000-000000000099';
 
 describe('PrismaRoomRepository', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let rooms: PrismaRoomRepository;
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     rooms = new PrismaRoomRepository(database);
   });
 
@@ -33,6 +35,7 @@ describe('PrismaRoomRepository', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

@@ -95,15 +95,15 @@ The company side of COMPANIES to USERS is optional because the BUILDING_ADMIN do
 
 ## 3. Tables, Keys and Constraints
 
-| Table            | Purpose                                 | RLS             | Highlights                                                                                                             |
-| :--------------- | :-------------------------------------- | :-------------- | :--------------------------------------------------------------------------------------------------------------------- |
-| companies        | Tenants                                 | Yes             | Name unique only among active companies. Soft delete with deactivated_at.                                              |
-| users            | All users, including the BUILDING_ADMIN | Yes             | Email unique across the entire system, forever. CHECK: BUILDING_ADMIN has a null company_id, every other role has one. |
-| rooms            | Rooms on the floor                      | Yes, write only | Readable by everyone. Writable only by the BUILDING_ADMIN role.                                                        |
-| bookings         | Bookings                                | Yes             | Composite FK to the organizer, EXCLUDE constraint against overlap, CHECKs for the time grid and duration.              |
-| booking_guests   | Guests (many-to-many)                   | Yes             | Composite FKs that force the guest and the booking to belong to the same company.                                      |
-| refresh_tokens   | Sessions                                | No              | Stores only the token hash. family_id allows revoking the whole chain when reuse is detected.                          |
-| idempotency_keys | Keys sent to POST /bookings             | Yes             | PK (user_id, key). response_body keeps only the id of the booking the key created. Rows expire after 24h.              |
+| Table            | Purpose                                 | RLS             | Highlights                                                                                                                                                        |
+| :--------------- | :-------------------------------------- | :-------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| companies        | Tenants                                 | Yes             | Name unique only among active companies. Soft delete with deactivated_at.                                                                                         |
+| users            | All users, including the BUILDING_ADMIN | Yes             | Email unique across the entire system, forever. CHECK: BUILDING_ADMIN has a null company_id, every other role has one. No tenant transaction reads password_hash. |
+| rooms            | Rooms on the floor                      | Yes, write only | Readable by everyone. Writable only by the BUILDING_ADMIN role.                                                                                                   |
+| bookings         | Bookings                                | Yes             | Composite FK to the organizer, EXCLUDE constraint against overlap, CHECKs for the time grid and duration.                                                         |
+| booking_guests   | Guests (many-to-many)                   | Yes             | Composite FKs that force the guest and the booking to belong to the same company.                                                                                 |
+| refresh_tokens   | Sessions                                | Yes             | Stores only the token hash. family_id allows revoking the whole chain when reuse is detected. A tenant transaction can only revoke.                               |
+| idempotency_keys | Keys sent to POST /bookings             | Yes             | PK (user_id, key). response_body keeps only the id of the booking the key created. Rows expire after 24h.                                                         |
 
 ### 3.1 Composite Tenant Foreign Keys
 
@@ -254,12 +254,18 @@ RLS is the second wall of multi-tenancy. The first one is the application code, 
 
 ### 6.1 Database Roles
 
-| Role      | Used by                                                 | RLS                                                   |
-| :-------- | :------------------------------------------------------ | :---------------------------------------------------- |
-| app_owner | Migrations. Owns the tables, the view and the functions | Bypassed (tables use ENABLE, not FORCE)               |
-| app_user  | The API at runtime                                      | Subject to every policy. No DELETE on the core tables |
+| Role      | Used by                                                 | RLS                                                            |
+| :-------- | :------------------------------------------------------ | :------------------------------------------------------------- |
+| app_owner | Migrations. Owns the tables, the view and the functions | Bypassed (tables use ENABLE, not FORCE)                        |
+| app_user  | Every transaction of an identified caller               | Subject to every policy. No DELETE on the core tables          |
+| app_auth  | Login, refresh and logout                               | Subject to every policy. No grant on the tables of the tenants |
+| app_api   | The connection of the API                               | Nothing of its own: it is a member of app_user and app_auth    |
 
-Both roles are NOLOGIN: nobody signs in as them. The migrations switch to app_owner with SET ROLE, and every API transaction switches to app_user (section 6.2). The API never runs as app_owner. That is why ENABLE without FORCE is safe: only the view and the functions, which belong to app_owner, can see every row, and each of them returns only what is allowed to leave.
+app_owner, app_user and app_auth are NOLOGIN: nobody signs in as them. The migrations switch to app_owner with SET ROLE. The API signs in as app_api, which is not a superuser, has no BYPASSRLS and owns no object, and every transaction switches to app_user or to app_auth (section 6.2). The API never runs as app_owner. That is why ENABLE without FORCE is safe: only the view and the functions, which belong to app_owner, can see every row, and each of them returns only what is allowed to leave.
+
+The switch lasts for one transaction, and a transaction can switch back to the role that signed in. The isolation between companies is therefore only as strong as that role is weak. Before it accepts the first request, the API asks the database which role it signed in with, and it refuses to start as a superuser, as a role with BYPASSRLS or as a member of app_owner.
+
+The migrations create app_api without a password, so nobody signs in as it until one is set outside the repository. For local development and for the integration tests, npm run db:dev-role applies prisma/dev-roles.sql, which sets a password that is public on purpose.
 
 ### 6.2 Per-Transaction Context
 
@@ -274,9 +280,9 @@ WITH tenant AS MATERIALIZED (
 SELECT app_lock_actor() AS active FROM tenant;
 ```
 
-The CTE runs first, so app_lock_actor() already reads the values it needs (section 5.6). When it answers false, the transaction stops before any work. Login and refresh have no caller yet and skip the check, and so does the seed of the first BUILDING_ADMIN, which runs before any account exists.
+The CTE runs first, so app_lock_actor() already reads the values it needs (section 5.6). When it answers false, the transaction stops before any work. Login, refresh and logout skip the check: their transaction switches to app_auth and records no tenant. The seed of the first BUILDING_ADMIN runs before any account exists, so it switches to app_user and skips the check.
 
-set_config('role', 'app_user', true) is SET LOCAL ROLE in function form. Whatever user the connection signs in with, the transaction runs with the grants of app_user and under every policy. The connection user only has to be a member of app_user that inherits its privileges, which is the default for a member: the right to call app_lock_actor() is checked when the statement starts, before the role changes. Locally it is the postgres superuser of docker-compose.yml, and RLS still applies.
+set_config('role', 'app_user', true) is SET LOCAL ROLE in function form: from there on, the transaction runs with the grants of app_user and under every policy. app_api may switch because it is a member of app_user, and it inherits the privileges of the roles it belongs to, which is the default for a member. The inheritance matters: the right to call app_lock_actor() is checked when the statement starts, before the role changes.
 
 The third argument, true, is the detail that breaks the most projects. With false, the value sticks to the connection. Since Prisma reuses connections from a pool, the next request, from another company, would inherit the previous tenant. With true, the value disappears on COMMIT or ROLLBACK.
 
@@ -284,16 +290,22 @@ The policies read this context through two functions, app_company_id() and app_r
 
 ### 6.3 Policies
 
-| Table            | Read                                                   | Write                                                            |
-| :--------------- | :----------------------------------------------------- | :--------------------------------------------------------------- |
-| companies        | BUILDING_ADMIN sees all; others only their own         | BUILDING_ADMIN only                                              |
-| users            | BUILDING_ADMIN sees all; others only their own company | BUILDING_ADMIN; COMPANY_ADMIN only EMPLOYEE in their own company |
-| rooms            | Everyone                                               | BUILDING_ADMIN only                                              |
-| bookings         | Own company only                                       | Own company only                                                 |
-| booking_guests   | Own company only                                       | Own company only                                                 |
-| idempotency_keys | Own company only                                       | Own company only                                                 |
+| Table            | Read                                                                         | Write                                                            |
+| :--------------- | :--------------------------------------------------------------------------- | :--------------------------------------------------------------- |
+| companies        | BUILDING_ADMIN sees all; others only their own                               | BUILDING_ADMIN only                                              |
+| users            | BUILDING_ADMIN sees all; others only their own company                       | BUILDING_ADMIN; COMPANY_ADMIN only EMPLOYEE in their own company |
+| rooms            | Everyone                                                                     | BUILDING_ADMIN only                                              |
+| bookings         | Own company only                                                             | Own company only                                                 |
+| booking_guests   | Own company only                                                             | Own company only                                                 |
+| idempotency_keys | Own company only                                                             | Own company only                                                 |
+| refresh_tokens   | app_auth sees all; a tenant only the sessions of the users it may deactivate | app_auth; a tenant only revokes the sessions it sees             |
 
 Note that bookings has no exception for the BUILDING_ADMIN: the rule "the building admin does not touch bookings" also holds in the database.
+
+The grants narrow two tables further, column by column:
+
+- **users:** app_user reads every column except password_hash and updates only is_active, deactivated_at and updated_at, which is all a deactivation changes. The hash goes in with the INSERT of a new user and no tenant transaction reads it back. Login reads it as app_auth, through a function of section 6.4.
+- **refresh_tokens:** app_user reads only user_id and revoked_at and updates only revoked_at, and the policy refuses a row whose revoked_at ends up null. A tenant transaction ends the sessions of a user it deactivates; it never sees a token hash and never brings a session back.
 
 ### 6.4 Cross-Tenant Access Points
 
@@ -303,8 +315,8 @@ Eight legitimate needs go past what the policies allow. Each one has a dedicated
 | :---------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------- |
 | Occupancy grid (GET /availability)                                | View room_occupancy                                                                                           | room_id, start_time, end_time. No id, title or company                                   |
 | Conflict check in the domain, ignoring the booking itself on edit | Function room_has_conflict(room, start, end, ignoreId)                                                        | Only true or false                                                                       |
-| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only                                                                              |
-| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id                                                    | One user, with active flags                                                              |
+| Deactivating a room or reducing its capacity (BUILDING_ADMIN)     | View room_occupancy for "any future booking?" and function room_bookings_over_capacity(room, capacity, after) | Counts only. The function refuses any role but the BUILDING_ADMIN                        |
+| Login and refresh, before any tenant context exists               | Functions auth_find_user_by_email and auth_find_user_by_id, which only app_auth may call                      | One user, with active flags. The first also returns the password hash                    |
 | Locking the room of a booking being written (section 5.3)         | Function room_lock_for_booking(room)                                                                          | id, capacity and active flag of that room, locked with FOR SHARE                         |
 | Checking that the caller is still active (section 5.6)            | Function app_lock_actor()                                                                                     | true or false. Locks the caller and their company with FOR SHARE                         |
 | Locking the guests of a booking being written (section 5.6)       | Function users_lock_for_booking(users)                                                                        | id, company and active flag of the guests in the caller's company, locked with FOR SHARE |
@@ -312,7 +324,7 @@ Eight legitimate needs go past what the policies allow. Each one has a dedicated
 
 The grid also shows the caller's own bookings in detail. It joins room_occupancy with bookings by room and start time, which the EXCLUDE constraint makes unique, and the join only matches the caller's company. The bookings policy stands behind it: even a wrong company in the join cannot bring back another company's booking. The BUILDING_ADMIN has no company, so it sees only the times.
 
-The functions are SECURITY DEFINER (they run with the owner's privileges), have a fixed search_path (without it, someone could hijack the function by creating an object with the same name) and have EXECUTE revoked from PUBLIC. The ones that lock rows reach only what the transaction may act on: app_lock_actor reads only the caller the transaction recorded, users_lock_for_booking only the caller's company, and company_lock only the company the transaction runs in, and only for an admin.
+The functions are SECURITY DEFINER (they run with the owner's privileges), have EXECUTE revoked from PUBLIC and have search_path fixed to public, pg_temp. Without a fixed search_path, someone could hijack the function by creating an object with the same name; pg_temp is named last because PostgreSQL searches it first whenever the list leaves it out. Nothing in the API needs a temporary table, so the right to create one is revoked from PUBLIC as well. The ones that lock rows reach only what the transaction may act on: app_lock_actor reads only the caller the transaction recorded, users_lock_for_booking only the caller's company, and company_lock only the company the transaction runs in, and only for an admin.
 
 ### 6.5 Cascades Triggered by the BUILDING_ADMIN
 
@@ -326,10 +338,11 @@ The rule of which bookings to cancel stays in the domain; the database only chec
 
 - **Client:** Prisma 7 with the @prisma/adapter-pg driver adapter. npm install runs prisma generate, which writes the typed client to src/generated/prisma. The folder is ignored by Git.
 - **schema.prisma:** maps tables, columns and relations to the names the code uses (Booking, startTime, guests). It only types the client; the database itself comes from the migrations (section 8).
-- **Two connection URLs:** DATABASE_URL for the API and MIGRATION_DATABASE_URL for prisma migrate.
+- **Two connection URLs:** DATABASE_URL for the API, which signs in as app_api, and MIGRATION_DATABASE_URL for prisma migrate, which signs in as a user that can create roles and switch to app_owner. The API, the seed script and the integration tests build their client in the same function, createPrismaClient.
 - **Tenant context:** TenantContext keeps the caller (user, company and role) in an AsyncLocalStorage for the whole request, so repositories do not receive the tenant as a parameter. With no tenant in the context it throws before any query runs.
 - **Filling the context:** a global guard checks the access token of every route not marked as public, and an interceptor runs the rest of the request inside TenantContext with the user, company and role of the token.
-- **Login and refresh:** they run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_user with no company and no role, so RLS shows no company and no user. They read through the functions of section 6.4 and write to refresh_tokens, which has no RLS.
+- **Login, refresh and logout:** they work on sessions, not on the data of a tenant, and the first two run before anyone is identified. TenantDatabase.anonymousTransaction switches to app_auth and records no tenant. app_auth has no grant on the tables of the tenants: it reads users through the functions of section 6.4 and reads and writes refresh_tokens.
+- **Password hash:** the User aggregate does not carry it. CreateUser hands the hash to UserRepository.add next to the user, and the INSERT returns only the id, because app_user cannot read the column back.
 - **First BUILDING_ADMIN:** npm run db:seed creates it from the SEED_ADMIN_NAME, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD values of .env. It writes as a BUILDING_ADMIN through TenantDatabase, with no caller to check, so the insert passes the users_insert policy, and running it again changes nothing.
 - **Transactions shared by repositories:** TenantDatabase opens an interactive transaction, runs the statement of section 6.2 and then the repository's queries. A caller who is no longer active stops there with InactiveActorError, which the API answers with 401. A booking and its guest list are saved in the same transaction (section 5.4), which a Prisma Client extension wrapping each query in its own transaction could not do. The open transaction is kept in an AsyncLocalStorage: a repository called while one is open joins it instead of opening another, so a cascade that goes through several repositories commits or rolls back as a whole. TenantDatabase.run opens one with the caller's own tenant, which is how a room command keeps the room locked from the read to the save (section 5.3).
 - **Database signals become domain errors:** the repository turns 23P01 into BookingConflictError and an UPDATE that matches no row into ConcurrentModificationError (section 5). A 23505 becomes CompanyNameAlreadyInUseError, EmailAlreadyInUseError or RoomNameAlreadyInUseError according to the index that refused the row, companies_active_name_uq, users_email_uq or rooms_name_uq, with no SELECT before the INSERT or the UPDATE. A COMPANY_ADMIN cannot see the users of other companies, so only the unique index knows that an email is taken. A 23514 on a CHECK that backs a rule becomes the error of that rule (section 3.2). The driver gives only the message, in the language of the server, so the repository looks for the name of the constraint in it, not for an English sentence.
@@ -365,7 +378,7 @@ private async start<T>(session: Session, work: (tx: TenantTransaction) => Promis
 
 schema.prisma cannot express everything in this design: the EXCLUDE constraint, CHECKs, partial and lower() indexes, RLS, the view, the functions and the GRANTs. These go in as hand-written SQL inside the migration files, which npm run db:migrate applies with prisma migrate deploy.
 
-The first migration also prepares the cluster. It creates the app_owner and app_user roles when they do not exist yet, creates the btree_gist extension and grants the schema privileges. Then it runs SET ROLE app_owner, so every table, view and function belongs to app_owner, and it ends with RESET ROLE. That is why MIGRATION_DATABASE_URL needs a user that can create roles and extensions. Locally it is the postgres superuser.
+The first migration also prepares the cluster. It creates the app_owner and app_user roles when they do not exist yet, creates the btree_gist extension and grants the schema privileges. Then it runs SET ROLE app_owner, so every table, view and function belongs to app_owner, and it ends with RESET ROLE. A later migration creates app_auth and app_api the same way and makes app_api a member of app_user and app_auth. That is why MIGRATION_DATABASE_URL needs a user that can create roles and extensions. Locally it is the postgres superuser.
 
 To change the schema:
 

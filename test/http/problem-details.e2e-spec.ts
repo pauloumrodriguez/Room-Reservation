@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post, ServiceUnavailableException } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { IsEmail, IsString, MinLength } from 'class-validator';
@@ -9,6 +9,7 @@ import { configureApp } from '../../src/configure-app';
 import { BookingConflictError } from '../../src/modules/booking/domain/errors/booking-conflict.error';
 import { BookingTooShortError } from '../../src/modules/booking/domain/errors/booking-too-short.error';
 import { RoomInactiveError } from '../../src/modules/booking/domain/errors/room-inactive.error';
+import { InvalidCredentialsError } from '../../src/modules/iam/domain/errors/invalid-credentials.error';
 import { TooManyAttemptsError } from '../../src/modules/iam/domain/errors/too-many-attempts.error';
 import { RuleViolationsError } from '../../src/shared/domain/rule-violations-error';
 import { Public } from '../../src/shared/infrastructure/http/public.decorator';
@@ -50,6 +51,16 @@ class ConventionsController {
   @Get('crash')
   crash(): never {
     throw new Error('connection to 10.0.0.5 refused');
+  }
+
+  @Get('down')
+  down(): never {
+    throw new ServiceUnavailableException('replica 10.0.0.7 is down');
+  }
+
+  @Get('credentials')
+  credentials(): never {
+    throw new InvalidCredentialsError();
   }
 }
 
@@ -116,6 +127,37 @@ describe('Error responses (RFC 9457) and request validation', () => {
       expect(response.status).toBe(500);
       expect(response.body).toMatchObject({ code: 'INTERNAL_ERROR' });
       expect(response.text).not.toContain('10.0.0.5');
+    });
+
+    it('keeps the status of a server fault the framework threw, and not its message', async () => {
+      const response = await request(app.getHttpServer()).get('/api/v1/conventions/down');
+
+      expect(response.status).toBe(503);
+      expect(response.body).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        detail: 'An unexpected error occurred.',
+      });
+      expect(response.text).not.toContain('10.0.0.7');
+    });
+
+    it.each([
+      ['a route that demands a caller and got none', '/api/v1/me', 'UNAUTHENTICATED'],
+      ['credentials that are wrong', '/api/v1/conventions/credentials', 'INVALID_CREDENTIALS'],
+    ])('tells how to authenticate in the 401 of %s', async (_case, path, code) => {
+      const response = await request(app.getHttpServer()).get(path);
+
+      expect(response.status).toBe(401);
+      expect(response.headers['www-authenticate']).toBe('Bearer');
+      expect(response.body).toMatchObject({ code });
+      expect(response.body).not.toHaveProperty('headers');
+    });
+
+    it('sends no WWW-Authenticate with any other refusal', async () => {
+      const conflict = await request(app.getHttpServer()).get('/api/v1/conventions/conflict');
+      const missing = await request(app.getHttpServer()).get('/api/v1/nowhere');
+
+      expect(conflict.headers).not.toHaveProperty('www-authenticate');
+      expect(missing.headers).not.toHaveProperty('www-authenticate');
     });
 
     it('answers an unknown route in the same format', async () => {

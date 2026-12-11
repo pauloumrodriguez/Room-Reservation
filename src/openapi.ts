@@ -24,6 +24,7 @@ async function generate(): Promise<void> {
       databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
       jwtSecret: 'only-used-to-build-the-openapi-document',
       trustProxyHops: 0,
+      corsAllowedOrigins: [],
     }),
   );
 

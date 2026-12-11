@@ -10,6 +10,7 @@ export function testAppConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
     jwtSecret: TEST_JWT_SECRET,
     trustProxyHops: 0,
+    corsAllowedOrigins: [],
     ...overrides,
   };
 }

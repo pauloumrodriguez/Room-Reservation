@@ -48,6 +48,20 @@ const ERRORS_BY_OPERATION: Readonly<Record<string, readonly number[]>> = {
 // database, which may take too long.
 const ERRORS_OF_EVERY_API_ROUTE = [429, 503];
 
+// The routes that take a body. Each may also answer 413, which the parser of bodies
+// gives before the route runs.
+const OPERATIONS_WITH_A_BODY = [
+  'POST /api/v1/auth/login',
+  'POST /api/v1/auth/refresh',
+  'POST /api/v1/auth/logout',
+  'POST /api/v1/companies',
+  'POST /api/v1/companies/{companyId}/users',
+  'POST /api/v1/rooms',
+  'PATCH /api/v1/rooms/{roomId}',
+  'POST /api/v1/bookings',
+  'PATCH /api/v1/bookings/{bookingId}',
+];
+
 const RATE_LIMIT_HEADERS = ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'];
 
 const PUBLIC_OPERATIONS = ['GET /health', 'POST /api/v1/auth/login', 'POST /api/v1/auth/refresh'];
@@ -57,6 +71,7 @@ const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
 interface Operation {
   key: string;
   summary?: string;
+  requestBody?: unknown;
   security?: unknown[];
   responses: Record<
     string,
@@ -120,11 +135,41 @@ describe('OpenAPI document', () => {
         statusesOf(operation ?? { key, responses: {} }).filter((status) => status >= 400),
       ).toEqual(
         key.includes(' /api/v1/')
-          ? [...new Set([...errors, ...ERRORS_OF_EVERY_API_ROUTE])].sort((a, b) => a - b)
+          ? [
+              ...new Set([
+                ...errors,
+                ...ERRORS_OF_EVERY_API_ROUTE,
+                ...(OPERATIONS_WITH_A_BODY.includes(key) ? [413] : []),
+              ]),
+            ].sort((a, b) => a - b)
           : errors,
       );
     },
   );
+
+  it('knows which routes take a body: they are the ones that may answer 413', () => {
+    const withBody = operations.filter((operation) => operation.requestBody !== undefined);
+
+    expect(withBody.map((operation) => operation.key).sort()).toEqual(
+      [...OPERATIONS_WITH_A_BODY].sort(),
+    );
+  });
+
+  it('tells how to authenticate in every 401', () => {
+    const refusals = operations.filter((operation) => operation.responses['401'] !== undefined);
+
+    expect(refusals.length).toBeGreaterThan(20);
+
+    for (const operation of refusals) {
+      expect({
+        key: operation.key,
+        header: operation.responses['401']?.headers?.['WWW-Authenticate'],
+      }).toMatchObject({
+        key: operation.key,
+        header: { required: true, schema: { type: 'string' } },
+      });
+    }
+  });
 
   it('gives the RateLimit headers to every response of /api/v1, and to no other', () => {
     for (const operation of operations) {

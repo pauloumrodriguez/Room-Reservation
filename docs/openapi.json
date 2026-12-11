@@ -90,6 +90,35 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -223,6 +252,35 @@
           },
           "401": {
             "description": "The access token is missing, invalid or expired, or the credentials are wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -365,6 +423,35 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -480,6 +567,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -632,6 +727,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -666,6 +769,27 @@
           },
           "409": {
             "description": "The current state of a resource prevents the action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -855,6 +979,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -1022,6 +1154,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -1201,6 +1341,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -1405,6 +1553,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -1460,6 +1616,27 @@
           },
           "409": {
             "description": "The current state of a resource prevents the action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1697,6 +1874,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -1866,6 +2051,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -2081,6 +2274,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -2115,6 +2316,27 @@
           },
           "409": {
             "description": "The current state of a resource prevents the action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2298,6 +2520,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -2444,6 +2674,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -2619,6 +2857,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -2674,6 +2920,27 @@
           },
           "409": {
             "description": "The current state of a resource prevents the action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2842,6 +3109,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -3044,6 +3319,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -3256,6 +3539,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -3311,6 +3602,27 @@
           },
           "409": {
             "description": "The current state of a resource prevents the action.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3569,6 +3881,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -3743,6 +4063,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -3955,6 +4283,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -4031,6 +4367,27 @@
           },
           "412": {
             "description": "If-Match does not match the current version.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "413": {
+            "description": "The body of the request is larger than 64 KB.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4243,6 +4600,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -4506,6 +4871,14 @@
               }
             },
             "headers": {
+              "WWW-Authenticate": {
+                "description": "How to authenticate: Bearer, with an access token in Authorization.",
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "example": "Bearer"
+                }
+              },
               "RateLimit-Limit": {
                 "$ref": "#/components/headers/RateLimit-Limit"
               },
@@ -4609,7 +4982,7 @@
   },
   "info": {
     "title": "Room Reservation API",
-    "description": "Meeting room bookings for the companies of a shared corporate building. Every route but login, refresh and health takes an access token from POST /api/v1/auth/login. Dates and times go in with an offset and come back in UTC. Every response carries X-Request-Id, which errors repeat as traceId. Requests under /api/v1 are limited per user and per address, and the RateLimit headers of each response say what is left.",
+    "description": "Meeting room bookings for the companies of a shared corporate building. Every route but login, refresh and health takes an access token from POST /api/v1/auth/login. Dates and times go in with an offset and come back in UTC. Every response carries X-Request-Id, which errors repeat as traceId. Requests under /api/v1 are limited per user and per address, and the RateLimit headers of each response say what is left. Bodies are JSON only, and no response of /api/v1 may be cached.",
     "version": "1",
     "contact": {}
   },

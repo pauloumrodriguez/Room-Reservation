@@ -1,22 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { type Problem, toProblemDetails } from './problem-details';
-import { REQUEST_ID_HEADER } from './request-id.middleware';
+import { pathOf, traceIdOf } from './request-log';
 
 // Writes a problem as the application/problem+json response of the request, with the
 // path asked for as instance and the X-Request-Id of the response as traceId.
 export function sendProblem(
-  request: IncomingMessage & { originalUrl?: string },
+  request: IncomingMessage,
   response: ServerResponse,
   problem: Problem,
 ): void {
-  const url = request.originalUrl ?? request.url ?? '';
-  const traceId = response.getHeader(REQUEST_ID_HEADER);
-  const body = toProblemDetails(
-    problem,
-    url.split('?')[0] ?? '',
-    typeof traceId === 'string' ? traceId : '',
-  );
+  const body = toProblemDetails(problem, pathOf(request), traceIdOf(response));
 
   response.statusCode = problem.status;
 

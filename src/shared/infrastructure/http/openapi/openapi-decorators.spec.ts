@@ -1,5 +1,10 @@
-import { Controller, Get, type INestApplication } from '@nestjs/common';
-import { ApiOkResponse, ApiProperty, type OpenAPIObject } from '@nestjs/swagger';
+import { Body, Controller, Get, type INestApplication, Post } from '@nestjs/common';
+import {
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiProperty,
+  type OpenAPIObject,
+} from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 
 import { API_PREFIX } from '../api-prefix';
@@ -32,6 +37,13 @@ class ThingsController {
   mixed(): void {
     return undefined;
   }
+
+  @Post()
+  @ApiCreatedResponse({ type: ThingSummaryResponse })
+  @ApiProblems(400, 401)
+  create(@Body() thing: ThingSummaryResponse): ThingSummaryResponse {
+    return thing;
+  }
 }
 
 // Outside the prefix of the API, as /health is.
@@ -62,8 +74,8 @@ describe('OpenAPI decorators', () => {
     await app.close();
   });
 
-  const responsesOf = (path: string): Record<string, unknown> =>
-    document.paths[path === '/status' ? path : `/${API_PREFIX}${path}`]?.get?.responses ?? {};
+  const responsesOf = (path: string, method: 'get' | 'post' = 'get'): Record<string, unknown> =>
+    document.paths[path === '/status' ? path : `/${API_PREFIX}${path}`]?.[method]?.responses ?? {};
 
   describe('buildOpenApiDocument', () => {
     it('names the API and its version', () => {
@@ -124,6 +136,35 @@ describe('OpenAPI decorators', () => {
       });
     });
 
+    it('documents 413 on a route that takes a body, which no route has to ask for', () => {
+      expect(responsesOf('/things', 'post')['413']).toEqual({
+        description: 'The body of the request is larger than 64 KB.',
+        content: {
+          'application/problem+json': {
+            schema: { $ref: '#/components/schemas/ProblemDetails' },
+          },
+        },
+        headers: {
+          'RateLimit-Limit': { $ref: '#/components/headers/RateLimit-Limit' },
+          'RateLimit-Remaining': { $ref: '#/components/headers/RateLimit-Remaining' },
+          'RateLimit-Reset': { $ref: '#/components/headers/RateLimit-Reset' },
+        },
+      });
+      expect(Object.keys(responsesOf('/things', 'post')).sort()).toEqual([
+        '201',
+        '400',
+        '401',
+        '413',
+        '429',
+        '503',
+      ]);
+    });
+
+    it('documents no 413 on a route that takes no body', () => {
+      expect(responsesOf('/things')).not.toHaveProperty('413');
+      expect(responsesOf('/status')).not.toHaveProperty('413');
+    });
+
     it('leaves the routes outside the prefix as they are', () => {
       expect(responsesOf('/status')['200']).not.toHaveProperty('headers');
     });
@@ -160,6 +201,19 @@ describe('OpenAPI decorators', () => {
       expect(responsesOf('/things')[status]).toMatchObject({
         headers: { 'Retry-After': { required: true, schema: { type: 'integer' } } },
       });
+    });
+
+    it('tells how to authenticate on 401, always', () => {
+      expect(responsesOf('/things', 'post')['401']).toMatchObject({
+        headers: {
+          'WWW-Authenticate': {
+            description: expect.stringContaining('Bearer') as string,
+            required: true,
+            schema: { type: 'string' },
+          },
+        },
+      });
+      expect(responsesOf('/things')['400']).not.toHaveProperty('headers.WWW-Authenticate');
     });
 
     it.each([

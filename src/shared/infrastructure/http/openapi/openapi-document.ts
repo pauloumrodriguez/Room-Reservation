@@ -3,6 +3,7 @@ import { DocumentBuilder, type OpenAPIObject, SwaggerModule } from '@nestjs/swag
 
 import { API_PREFIX } from '../api-prefix';
 import { REQUEST_LIMITS } from '../request-limit.middleware';
+import { problemResponse } from './api-problems.decorator';
 import { ProblemDetailsResponse } from './problem-details.response';
 
 export const OPENAPI_UI_PATH = 'docs';
@@ -13,6 +14,7 @@ const DESCRIPTION = [
   'Every route but login, refresh and health takes an access token from POST /api/v1/auth/login.',
   'Dates and times go in with an offset and come back in UTC. Every response carries X-Request-Id, which errors repeat as traceId.',
   'Requests under /api/v1 are limited per user and per address, and the RateLimit headers of each response say what is left.',
+  'Bodies are JSON only, and no response of /api/v1 may be cached.',
 ].join(' ');
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
@@ -53,8 +55,26 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
     .build();
 
   return withRateLimitHeaders(
-    SwaggerModule.createDocument(app, config, { extraModels: [ProblemDetailsResponse] }),
+    withBodyLimit(
+      SwaggerModule.createDocument(app, config, { extraModels: [ProblemDetailsResponse] }),
+    ),
   );
+}
+
+// The parser of bodies answers before any controller, so no decorator of a route knows
+// about it either: every route that takes a body may answer 413.
+function withBodyLimit(document: OpenAPIObject): OpenAPIObject {
+  for (const item of Object.values(document.paths)) {
+    for (const method of HTTP_METHODS) {
+      const operation = item[method];
+
+      if (operation?.requestBody !== undefined) {
+        operation.responses = { ...operation.responses, '413': problemResponse(413) };
+      }
+    }
+  }
+
+  return document;
 }
 
 // The request limit answers before any controller, so no decorator of a route knows

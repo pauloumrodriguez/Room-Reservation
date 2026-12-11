@@ -26,6 +26,7 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "db:migrate": "prisma migrate deploy",
+    "db:dev-role": "prisma db execute --file prisma/dev-roles.sql",
     "db:seed": "npm run build && node dist/seed.js",
     "openapi": "npm run build && node dist/openapi.js",
     "postinstall": "prisma generate"

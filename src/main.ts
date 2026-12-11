@@ -7,6 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { loadAppConfig } from './config/app-config';
 import { configureApp } from './configure-app';
+import { DatabaseRoleCheck } from './shared/infrastructure/database/database-role-check';
 
 async function bootstrap(): Promise<void> {
   // Locally the values come from .env; in production they are already in the environment.
@@ -18,6 +19,9 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule.register(config));
   configureApp(app);
 
+  // Before the first request: the API refuses to serve as a role that can step around
+  // Row-Level Security, such as the superuser of a development database.
+  await app.get(DatabaseRoleCheck).verify();
   await app.listen(config.port);
 }
 

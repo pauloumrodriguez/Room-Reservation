@@ -166,6 +166,23 @@ describe('Database privileges of the API', () => {
       );
     });
 
+    it.each([
+      ['read the login attempts', Prisma.sql`SELECT count(*)::integer FROM login_attempts`],
+      ['erase the login attempts', Prisma.sql`DELETE FROM login_attempts`],
+      [
+        'count a login attempt',
+        Prisma.sql`SELECT login_attempt_acquire(sha256('email'), sha256('ip'), now())`,
+      ],
+      [
+        'forgive the login attempts of anyone',
+        Prisma.sql`SELECT login_attempt_succeeded(sha256('email'), sha256('ip'), now())`,
+      ],
+    ])('cannot %s, which belongs to login', async (_what, statement) => {
+      await expect(refusalOf(as(BUILDING_ADMIN, (tx) => tx.$executeRaw(statement)))).resolves.toBe(
+        PERMISSION_DENIED,
+      );
+    });
+
     it('cannot create a temporary table, which could stand in for a real one', async () => {
       await expect(
         refusalOf(as(ACME_EMPLOYEE, (tx) => tx.$executeRaw`CREATE TEMP TABLE users (id uuid)`)),
@@ -182,6 +199,7 @@ describe('Database privileges of the API', () => {
       'booking_guests',
       'idempotency_keys',
       'room_occupancy',
+      'login_attempts',
     ])('cannot read %s', async (table) => {
       await expect(
         refusalOf(
@@ -210,6 +228,33 @@ describe('Database privileges of the API', () => {
       );
 
       expect(users).toEqual([{ id: ACME_ORGANIZER_ID }]);
+    });
+
+    it('counts and forgives login attempts through two functions, and cannot touch their table', async () => {
+      await expect(
+        anonymously(
+          (tx) => tx.$queryRaw`
+            SELECT login_attempt_acquire(sha256('email'), sha256('ip'), now()) AS "secondsToWait"`,
+        ),
+      ).resolves.toEqual([{ secondsToWait: 0 }]);
+      await expect(
+        refusalOf(
+          anonymously(
+            (tx) =>
+              tx.$executeRaw`SELECT login_attempt_succeeded(sha256('email'), sha256('ip'), now())`,
+          ),
+        ),
+      ).resolves.toBeUndefined();
+
+      for (const statement of [
+        Prisma.sql`DELETE FROM login_attempts`,
+        Prisma.sql`INSERT INTO login_attempts (key_hash, attempted_at) VALUES (sha256('email'), now())`,
+        Prisma.sql`SELECT login_attempt_lock(sha256('email'), sha256('ip'))`,
+      ]) {
+        await expect(refusalOf(anonymously((tx) => tx.$executeRaw(statement)))).resolves.toBe(
+          PERMISSION_DENIED,
+        );
+      }
     });
 
     it('cannot create a temporary table either', async () => {

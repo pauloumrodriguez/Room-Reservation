@@ -4,10 +4,11 @@ const WINDOW_IN_MILLIS = 15 * 60_000;
 const MAX_ATTEMPTS_PER_EMAIL = 5;
 const MAX_ATTEMPTS_PER_IP = 20;
 
-// Keeps the attempt times of each email and each IP in memory. tryAcquire checks and
-// counts without awaiting anything in between, and Node runs one piece of JavaScript at
-// a time, so no other attempt can slip between the two. Enough for a single instance;
-// with more than one, a shared store (Redis, the database) goes behind the same port.
+// The limiter of the unit tests: the same rules as PrismaLoginAttemptLimiter, which the
+// API uses, with the attempt times of each email and each IP kept in memory. tryAcquire
+// checks and counts without awaiting anything in between, and Node runs one piece of
+// JavaScript at a time, so no other attempt can slip between the two. It only counts
+// what one process sees, which is why the API counts in the database.
 export class InMemoryLoginAttemptLimiter implements LoginAttemptLimiter {
   private readonly attempts = new Map<string, number[]>();
   private lastSweep = Number.NEGATIVE_INFINITY;

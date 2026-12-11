@@ -19,5 +19,5 @@ export function connectAsApi(options: PrismaClientOptions = {}): PrismaClient {
 }
 
 export async function clearDatabase(prisma: PrismaClient): Promise<void> {
-  await prisma.$executeRaw`TRUNCATE booking_guests, bookings, idempotency_keys, refresh_tokens, users, rooms, companies`;
+  await prisma.$executeRaw`TRUNCATE booking_guests, bookings, idempotency_keys, refresh_tokens, login_attempts, users, rooms, companies`;
 }

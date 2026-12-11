@@ -83,6 +83,18 @@ model RefreshToken {
   @@map("refresh_tokens")
 }
 
+// Read and written only by the functions of login (login_attempt_acquire and
+// login_attempt_succeeded): no role of the API has any privilege on this table.
+model LoginAttempt {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  keyHash     Bytes    @map("key_hash")
+  attemptedAt DateTime @map("attempted_at") @db.Timestamptz(6)
+
+  @@index([keyHash, attemptedAt], map: "login_attempts_key_idx")
+  @@index([attemptedAt], map: "login_attempts_attempted_at_idx")
+  @@map("login_attempts")
+}
+
 model Room {
   id        String   @id @db.Uuid
   name      String   @db.VarChar(60)

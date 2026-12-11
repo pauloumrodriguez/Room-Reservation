@@ -225,13 +225,17 @@ describe('PrismaRefreshTokenStore', () => {
     });
   });
 
+  // The sessions of a user end with the command that deactivates them, inside its unit of work.
+  const revokeAs = (tenant: Tenant, userIds: string[]): Promise<void> =>
+    context.run(tenant, () => database.run(() => store.revokeAllOfUsers(userIds, NOW)));
+
   describe('revokeAllOfUsers', () => {
     it('revokes every open token of the users, in any family', async () => {
       await store.save(newToken(1));
       await store.save(newToken(2, { familyId: OTHER_FAMILY_ID }));
       await store.save(newToken(3, { familyId: THIRD_FAMILY_ID, userId: ACME_GUEST_ID }));
 
-      await context.run(BUILDING_ADMIN, () => store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW));
+      await revokeAs(BUILDING_ADMIN, [ACME_ORGANIZER_ID]);
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({ revokedAt: NOW });
       await expect(store.findByToken(newToken(2).token)).resolves.toMatchObject({ revokedAt: NOW });
@@ -244,7 +248,7 @@ describe('PrismaRefreshTokenStore', () => {
       await store.save(newToken(1));
       await store.revokeFamily(FAMILY_ID, EARLIER);
 
-      await context.run(BUILDING_ADMIN, () => store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW));
+      await revokeAs(BUILDING_ADMIN, [ACME_ORGANIZER_ID]);
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({
         revokedAt: EARLIER,
@@ -273,8 +277,7 @@ describe('PrismaRefreshTokenStore', () => {
         })
       ).map((token) => token.userId);
 
-    const revokeEveryoneAs = (tenant: Tenant): Promise<void> =>
-      context.run(tenant, () => store.revokeAllOfUsers(EVERYONE, NOW));
+    const revokeEveryoneAs = (tenant: Tenant): Promise<void> => revokeAs(tenant, EVERYONE);
 
     it('lets the BUILDING_ADMIN end the sessions of anyone', async () => {
       await revokeEveryoneAs(BUILDING_ADMIN);
@@ -299,11 +302,13 @@ describe('PrismaRefreshTokenStore', () => {
 
       const refusal = await context
         .run(BUILDING_ADMIN, () =>
-          database.transaction((tx) =>
-            tx.refreshToken.updateMany({
-              where: { userId: ACME_ORGANIZER_ID },
-              data: { revokedAt: null },
-            }),
+          database.run(() =>
+            database.transaction((tx) =>
+              tx.refreshToken.updateMany({
+                where: { userId: ACME_ORGANIZER_ID },
+                data: { revokedAt: null },
+              }),
+            ),
           ),
         )
         .catch((error: unknown) => error);

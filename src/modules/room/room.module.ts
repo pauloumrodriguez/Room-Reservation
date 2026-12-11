@@ -39,9 +39,13 @@ import { PrismaUpcomingRoomBookings } from './infrastructure/prisma-upcoming-roo
     },
     {
       provide: CreateRoomHandler,
-      useFactory: (rooms: PrismaRoomRepository, clock: SystemClock, ids: UuidV7Generator) =>
-        new CreateRoomHandler(rooms, clock, ids),
-      inject: [PrismaRoomRepository, SystemClock, UuidV7Generator],
+      useFactory: (
+        database: TenantDatabase,
+        rooms: PrismaRoomRepository,
+        clock: SystemClock,
+        ids: UuidV7Generator,
+      ) => new CreateRoomHandler(database, rooms, clock, ids),
+      inject: [TenantDatabase, PrismaRoomRepository, SystemClock, UuidV7Generator],
     },
     {
       provide: UpdateRoomHandler,

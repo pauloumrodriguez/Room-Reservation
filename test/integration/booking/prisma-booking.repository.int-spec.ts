@@ -85,7 +85,9 @@ describe('PrismaBookingRepository', () => {
   let database: TenantDatabase;
   let repository: PrismaBookingRepository;
 
-  const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> => context.run(tenant, work);
+  // The repository works inside a unit of work, as it does behind every command.
+  const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> =>
+    context.run(tenant, () => database.run(work));
 
   const load = async (bookingId: string): Promise<Booking> => {
     const booking = await as(ACME_EMPLOYEE, () => repository.findById(bookingId));

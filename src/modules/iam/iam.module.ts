@@ -146,9 +146,13 @@ import { RandomRefreshTokenGenerator } from './infrastructure/random-refresh-tok
     },
     {
       provide: CreateCompanyHandler,
-      useFactory: (companies: PrismaCompanyRepository, clock: SystemClock, ids: UuidV7Generator) =>
-        new CreateCompanyHandler(companies, clock, ids),
-      inject: [PrismaCompanyRepository, SystemClock, UuidV7Generator],
+      useFactory: (
+        database: TenantDatabase,
+        companies: PrismaCompanyRepository,
+        clock: SystemClock,
+        ids: UuidV7Generator,
+      ) => new CreateCompanyHandler(database, companies, clock, ids),
+      inject: [TenantDatabase, PrismaCompanyRepository, SystemClock, UuidV7Generator],
     },
     {
       provide: DeactivateCompanyHandler,

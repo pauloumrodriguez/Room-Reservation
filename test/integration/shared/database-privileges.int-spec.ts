@@ -51,8 +51,9 @@ describe('Database privileges of the API', () => {
     await prisma.$disconnect();
   });
 
+  // Inside a command, the transaction with the most a tenant ever gets: a read cannot even write.
   const as = (tenant: Tenant, work: Work): Promise<unknown> =>
-    context.run(tenant, () => database.transaction(work));
+    context.run(tenant, () => database.run(() => database.transaction(work)));
 
   const anonymously = (work: Work): Promise<unknown> => database.anonymousTransaction(work);
 
@@ -191,6 +192,7 @@ describe('Database privileges of the API', () => {
 
     it.each([
       ['app_lock_actor', Prisma.sql`app_lock_actor()`],
+      ['app_check_actor', Prisma.sql`app_check_actor()`],
       [
         'room_has_conflict',
         Prisma.sql`room_has_conflict(${MAIN_ROOM_ID}::uuid, now(), now() + interval '1 hour')`,

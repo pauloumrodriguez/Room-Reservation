@@ -129,37 +129,41 @@ describe('Deactivation cascades', () => {
     const ana = { id: ACME_ORGANIZER_ID, companyId: ACME_ID };
     const bruno = { id: ACME_GUEST_ID, companyId: ACME_ID };
 
-    await context.run(ACME_EMPLOYEE, async () => {
-      await bookings.save(
-        booking({
-          id: ANA_UPCOMING,
-          organizer: ana,
-          start: '14:00',
-          end: '15:00',
-          guestIds: [bruno.id],
-        }),
-      );
-      await bookings.save(
-        booking({ id: BRUNO_UPCOMING, organizer: bruno, start: '16:00', end: '17:00' }),
-      );
-      await bookings.save(
-        booking({
-          id: ANA_STARTED,
-          organizer: ana,
-          roomId: SMALL_ROOM_ID,
-          start: '12:30',
-          end: '13:30',
-        }),
-      );
-    });
+    await context.run(ACME_EMPLOYEE, () =>
+      database.run(async () => {
+        await bookings.save(
+          booking({
+            id: ANA_UPCOMING,
+            organizer: ana,
+            start: '14:00',
+            end: '15:00',
+            guestIds: [bruno.id],
+          }),
+        );
+        await bookings.save(
+          booking({ id: BRUNO_UPCOMING, organizer: bruno, start: '16:00', end: '17:00' }),
+        );
+        await bookings.save(
+          booking({
+            id: ANA_STARTED,
+            organizer: ana,
+            roomId: SMALL_ROOM_ID,
+            start: '12:30',
+            end: '13:30',
+          }),
+        );
+      }),
+    );
     await context.run(BETA_EMPLOYEE, () =>
-      bookings.save(
-        booking({
-          id: BETA_UPCOMING,
-          organizer: { id: BETA_ORGANIZER_ID, companyId: BETA_ID },
-          start: '18:00',
-          end: '19:00',
-        }),
+      database.run(() =>
+        bookings.save(
+          booking({
+            id: BETA_UPCOMING,
+            organizer: { id: BETA_ORGANIZER_ID, companyId: BETA_ID },
+            start: '18:00',
+            end: '19:00',
+          }),
+        ),
       ),
     );
 

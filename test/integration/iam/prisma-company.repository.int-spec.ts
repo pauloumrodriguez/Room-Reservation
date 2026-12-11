@@ -2,6 +2,7 @@ import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { Company } from '../../../src/modules/iam/domain/company';
 import { CompanyNameAlreadyInUseError } from '../../../src/modules/iam/domain/errors/company-name-already-in-use.error';
 import { PrismaCompanyRepository } from '../../../src/modules/iam/infrastructure/prisma-company.repository';
+import { postgresErrorCode } from '../../../src/shared/infrastructure/database/postgres-error-code';
 import {
   TenantContext,
   type Tenant,
@@ -15,6 +16,8 @@ const NEW_ID = '10000000-0000-4000-8000-000000000003';
 const OTHER_NEW_ID = '10000000-0000-4000-8000-000000000004';
 const NOW = new Date('2026-12-01T12:00:00Z');
 const LATER = new Date('2026-12-01T13:00:00Z');
+// insufficient_privilege, which is how PostgreSQL reports a row that a policy refused.
+const REFUSED_BY_RLS = '42501';
 
 describe('PrismaCompanyRepository', () => {
   let prisma: PrismaClient;
@@ -24,6 +27,9 @@ describe('PrismaCompanyRepository', () => {
   let companies: PrismaCompanyRepository;
 
   const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> => context.run(tenant, work);
+  // What a command does: the repository working inside a unit of work.
+  const commandAs = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> =>
+    as(tenant, () => database.run(work));
   const newCompany = (id: string, name: string) => Company.create({ id, name, now: NOW });
 
   beforeAll(() => {
@@ -47,25 +53,25 @@ describe('PrismaCompanyRepository', () => {
   it('stores a new company and reads it back', async () => {
     const company = newCompany(NEW_ID, 'Gamma Labs');
 
-    await as(BUILDING_ADMIN, () => companies.add(company));
+    await commandAs(BUILDING_ADMIN, () => companies.add(company));
 
-    const loaded = await as(BUILDING_ADMIN, () => companies.findById(NEW_ID));
+    const loaded = await commandAs(BUILDING_ADMIN, () => companies.findById(NEW_ID));
     expect(loaded?.toState()).toEqual(company.toState());
   });
 
   it('refuses the name of an active company, ignoring case', async () => {
     await expect(
-      as(BUILDING_ADMIN, () => companies.add(newCompany(NEW_ID, 'ACME'))),
+      commandAs(BUILDING_ADMIN, () => companies.add(newCompany(NEW_ID, 'ACME'))),
     ).rejects.toBeInstanceOf(CompanyNameAlreadyInUseError);
   });
 
   it('lets a new company take the name of a deactivated one', async () => {
     const old = newCompany(NEW_ID, 'Gamma Labs');
-    await as(BUILDING_ADMIN, () => companies.add(old));
+    await commandAs(BUILDING_ADMIN, () => companies.add(old));
     old.deactivate(LATER);
-    await as(BUILDING_ADMIN, () => companies.save(old));
+    await commandAs(BUILDING_ADMIN, () => companies.save(old));
 
-    await as(BUILDING_ADMIN, () => companies.add(newCompany(OTHER_NEW_ID, 'gamma labs')));
+    await commandAs(BUILDING_ADMIN, () => companies.add(newCompany(OTHER_NEW_ID, 'gamma labs')));
 
     await expect(
       prisma.company.count({ where: { name: { equals: 'gamma labs', mode: 'insensitive' } } }),
@@ -73,10 +79,10 @@ describe('PrismaCompanyRepository', () => {
   });
 
   it('stores a deactivation', async () => {
-    const acme = await as(BUILDING_ADMIN, () => companies.findById(ACME_ID));
+    const acme = await commandAs(BUILDING_ADMIN, () => companies.findById(ACME_ID));
     acme?.deactivate(LATER);
 
-    await as(BUILDING_ADMIN, async () => {
+    await commandAs(BUILDING_ADMIN, async () => {
       if (acme !== undefined) await companies.save(acme);
     });
 
@@ -85,13 +91,17 @@ describe('PrismaCompanyRepository', () => {
   });
 
   it('does not find another company for a company user', async () => {
-    await expect(as(ACME_EMPLOYEE, () => companies.findById(BETA_ID))).resolves.toBeUndefined();
+    await expect(
+      commandAs(ACME_EMPLOYEE, () => companies.findById(BETA_ID)),
+    ).resolves.toBeUndefined();
   });
 
   it('is stopped by RLS when anyone but the BUILDING_ADMIN creates a company', async () => {
-    await expect(
-      as(ACME_ADMIN, () => companies.add(newCompany(NEW_ID, 'Gamma Labs'))),
-    ).rejects.toThrow();
+    const refusal = await commandAs(ACME_ADMIN, () =>
+      companies.add(newCompany(NEW_ID, 'Gamma Labs')),
+    ).catch((error: unknown) => error);
+
+    expect(postgresErrorCode(refusal)).toBe(REFUSED_BY_RLS);
     await expect(prisma.company.count()).resolves.toBe(2);
   });
 

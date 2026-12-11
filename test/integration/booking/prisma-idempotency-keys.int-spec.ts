@@ -51,8 +51,9 @@ describe('PrismaIdempotencyKeys', () => {
     await prisma.$disconnect();
   });
 
+  // A key is reserved by the command that creates the booking, inside its unit of work.
   const reserve = (overrides: Partial<KeyReservation> = {}) =>
-    context.run(ACME_EMPLOYEE, () => keys.reserve(reservation(overrides)));
+    context.run(ACME_EMPLOYEE, () => database.run(() => keys.reserve(reservation(overrides))));
 
   it('reserves a free key for the booking of the request, with the hash of the request', async () => {
     await expect(reserve()).resolves.toEqual({ bookingId: FIRST_BOOKING_ID, sameRequest: true });

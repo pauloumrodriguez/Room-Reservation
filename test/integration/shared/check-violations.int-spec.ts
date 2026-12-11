@@ -3,6 +3,7 @@ import { Booking } from '../../../src/modules/booking/domain/booking';
 import { BookingTooShortError } from '../../../src/modules/booking/domain/errors/booking-too-short.error';
 import { InvalidBookingTitleError } from '../../../src/modules/booking/domain/errors/invalid-booking-title.error';
 import { InvalidTimeGranularityError } from '../../../src/modules/booking/domain/errors/invalid-time-granularity.error';
+import { OutsideBusinessHoursError } from '../../../src/modules/booking/domain/errors/outside-business-hours.error';
 import { PrismaBookingRepository } from '../../../src/modules/booking/infrastructure/prisma-booking.repository';
 import { InvalidRoomCapacityError } from '../../../src/modules/room/domain/errors/invalid-room-capacity.error';
 import { InvalidRoomNameError } from '../../../src/modules/room/domain/errors/invalid-room-name.error';
@@ -85,6 +86,7 @@ describe('CHECK violations', () => {
       bookings_min_duration_ck: "end_time - start_time >= interval '30 minutes'",
       bookings_grid_ck:
         'extract(epoch FROM start_time)::bigint % 900 = 0 AND extract(epoch FROM end_time)::bigint % 900 = 0',
+      bookings_max_duration_ck: "end_time - start_time <= interval '1 day'",
     };
     type BookingCheck = keyof typeof BOOKING_CHECKS;
 
@@ -134,6 +136,12 @@ describe('CHECK violations', () => {
         narrowed: 'extract(epoch FROM start_time)::bigint % 3600 = 0',
         booking: () => bookingAt('2026-12-01T14:15:00Z', '2026-12-01T15:15:00Z'),
         error: InvalidTimeGranularityError,
+      },
+      {
+        check: 'bookings_max_duration_ck' as const,
+        narrowed: "end_time - start_time <= interval '30 minutes'",
+        booking: () => bookingAt('2026-12-01T14:00:00Z', '2026-12-01T15:00:00Z'),
+        error: OutsideBusinessHoursError,
       },
     ])('answers $check as $error.name', async ({ check, narrowed, booking, error }) => {
       const bookings = new PrismaBookingRepository(database);

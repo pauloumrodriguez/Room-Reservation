@@ -119,6 +119,7 @@ model Booking {
   @@unique([id, companyId], map: "bookings_id_company_uq")
   @@index([companyId, startTime], map: "bookings_company_start_idx")
   @@index([organizerId, startTime], map: "bookings_organizer_confirmed_idx", where: raw("(status = 'CONFIRMED'::booking_status)"))
+  @@index([roomId, startTime], map: "bookings_room_start_confirmed_idx", where: raw("(status = 'CONFIRMED'::booking_status)"))
   @@map("bookings")
 }
 

@@ -24,6 +24,9 @@ interface OccupancyRow {
 // a wrong detailsCompanyId cannot bring back another company's booking. The EXCLUDE
 // constraint allows a single CONFIRMED booking per room and start time, so the room
 // and the start time are enough to find it.
+// A booking that occupies the window started less than a day before it: no booking is
+// longer than that (bookings_max_duration_ck). With a bound on each side of the start,
+// the index on (room_id, start_time) reads the days asked for, not the history of the room.
 export class PrismaAvailabilityReader implements AvailabilityReader {
   constructor(private readonly database: TenantDatabase) {}
 
@@ -66,6 +69,7 @@ export class PrismaAvailabilityReader implements AvailabilityReader {
         LEFT JOIN users u ON u.id = b.organizer_id
         WHERE o.room_id = ANY(${[...roomIds]}::uuid[])
           AND o.start_time < ${to}::timestamptz
+          AND o.start_time > ${from}::timestamptz - interval '1 day'
           AND o.end_time > ${from}::timestamptz
         ORDER BY o.start_time, o.room_id`,
     );

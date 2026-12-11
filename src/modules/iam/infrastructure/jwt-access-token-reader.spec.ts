@@ -1,5 +1,6 @@
 import { JwtService } from '@nestjs/jwt';
 
+import { ACCESS_TOKEN_AUDIENCE, ACCESS_TOKEN_ISSUER } from './jwt-access-token-issuer';
 import { readAccessToken } from './jwt-access-token-reader';
 
 const SECRET = 'a-test-secret-that-is-long-enough-for-hs256';
@@ -8,8 +9,11 @@ const ANA = { sub: 'user-ana', role: 'EMPLOYEE', companyId: 'company-acme' };
 describe('readAccessToken', () => {
   const jwt = new JwtService({ secret: SECRET, verifyOptions: { algorithms: ['HS256'] } });
 
-  const bearer = async (claims: object, service = jwt): Promise<string> =>
-    `Bearer ${await service.signAsync(claims, { expiresIn: 900 })}`;
+  // What the API signs into every token, besides the claims of the caller.
+  const ISSUED = { expiresIn: 900, issuer: ACCESS_TOKEN_ISSUER, audience: ACCESS_TOKEN_AUDIENCE };
+
+  const bearer = async (claims: object, service = jwt, options: object = ISSUED): Promise<string> =>
+    `Bearer ${await service.signAsync(claims, options)}`;
 
   it('answers who a valid token says is calling', async () => {
     await expect(readAccessToken(jwt, await bearer(ANA))).resolves.toEqual({
@@ -52,9 +56,29 @@ describe('readAccessToken', () => {
   });
 
   it('answers nobody for an expired token', async () => {
-    const expired = `Bearer ${await jwt.signAsync({ ...ANA, exp: Math.floor(Date.now() / 1000) - 60 })}`;
+    const expired = await bearer({ ...ANA, exp: Math.floor(Date.now() / 1000) - 60 }, jwt, {
+      issuer: ACCESS_TOKEN_ISSUER,
+      audience: ACCESS_TOKEN_AUDIENCE,
+    });
 
     await expect(readAccessToken(jwt, expired)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['without an issuer', { expiresIn: 900, audience: ACCESS_TOKEN_AUDIENCE }],
+    ['of another issuer', { ...ISSUED, issuer: 'another-api' }],
+    ['without an audience', { expiresIn: 900, issuer: ACCESS_TOKEN_ISSUER }],
+    ['for another audience', { ...ISSUED, audience: 'another-api' }],
+    ['for several audiences but not this one', { ...ISSUED, audience: ['one-api', 'another-api'] }],
+    ['that never expires', { issuer: ACCESS_TOKEN_ISSUER, audience: ACCESS_TOKEN_AUDIENCE }],
+  ])('answers nobody for a token %s', async (_case, options) => {
+    await expect(readAccessToken(jwt, await bearer(ANA, jwt, options))).resolves.toBeUndefined();
+  });
+
+  it('refuses a token signed with another algorithm, even with the right secret', async () => {
+    const hs512 = await bearer(ANA, jwt, { ...ISSUED, algorithm: 'HS512' });
+
+    await expect(readAccessToken(jwt, hs512)).resolves.toBeUndefined();
   });
 
   it.each([

@@ -8,6 +8,11 @@ import request, { type Response } from 'supertest';
 import { AppModule } from '../../src/app.module';
 import type { AppConfig } from '../../src/config/app-config';
 import { configureApp } from '../../src/configure-app';
+import {
+  ACCESS_TOKEN_AUDIENCE,
+  ACCESS_TOKEN_ISSUER,
+  JwtAccessTokenIssuer,
+} from '../../src/modules/iam/infrastructure/jwt-access-token-issuer';
 import type { Clock } from '../../src/shared/application/clock';
 import { SystemClock } from '../../src/shared/infrastructure/system-clock';
 import { recordResponsesAgainstContract } from '../contract/record-responses';
@@ -75,7 +80,7 @@ describe('Request limit', () => {
   });
 
   const tokenOf = (userId: string): Promise<string> =>
-    jwt.signAsync({ sub: userId, role: 'EMPLOYEE', companyId: ACME_ID }, { expiresIn: 900 });
+    new JwtAccessTokenIssuer(jwt).issue({ userId, role: 'EMPLOYEE', companyId: ACME_ID });
 
   const anonymously = (path = ROUTE): Promise<Response> => request(app.getHttpServer()).get(path);
 
@@ -126,29 +131,29 @@ describe('Request limit', () => {
     });
 
     it('counts by address the caller of a token that proves nothing', async () => {
-      const expired = await jwt.signAsync({
-        sub: ANA_ID,
-        role: 'EMPLOYEE',
-        companyId: ACME_ID,
-        exp: Math.floor(Date.now() / 1000) - 60,
-      });
+      const ana = { sub: ANA_ID, role: 'EMPLOYEE', companyId: ACME_ID };
+      const issued = { issuer: ACCESS_TOKEN_ISSUER, audience: ACCESS_TOKEN_AUDIENCE };
+      const expired = await jwt.signAsync(ana, { ...issued, expiresIn: -60 });
+      const forAnotherApi = await jwt.signAsync(ana, { expiresIn: 900 });
       const forged = await new JwtService({
         secret: 'someone-else-secret-of-enough-length',
-      }).signAsync({ sub: ANA_ID, role: 'EMPLOYEE', companyId: ACME_ID });
+      }).signAsync(ana, { ...issued, expiresIn: 900 });
 
       const responses = [
         await request(app.getHttpServer()).get(ROUTE).auth(expired, { type: 'bearer' }),
+        await request(app.getHttpServer()).get(ROUTE).auth(forAnotherApi, { type: 'bearer' }),
         await request(app.getHttpServer()).get(ROUTE).auth(forged, { type: 'bearer' }),
         await request(app.getHttpServer())
           .get(ROUTE)
           .set('Authorization', 'Basic YW5hOnNlY3JldA=='),
       ];
 
-      expect(responses.map((response) => response.status)).toEqual([401, 401, 401]);
+      expect(responses.map((response) => response.status)).toEqual([401, 401, 401, 401]);
       expect(responses.map(quotaOf)).toEqual([
         { limit: 60, remaining: 59, reset: 60 },
         { limit: 60, remaining: 58, reset: 60 },
         { limit: 60, remaining: 57, reset: 60 },
+        { limit: 60, remaining: 56, reset: 60 },
       ]);
     });
 

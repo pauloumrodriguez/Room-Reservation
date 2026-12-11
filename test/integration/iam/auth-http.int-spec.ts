@@ -8,6 +8,10 @@ import type { AppConfig } from '../../../src/config/app-config';
 import { configureApp } from '../../../src/configure-app';
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { Argon2PasswordHasher } from '../../../src/modules/iam/infrastructure/argon2-password-hasher';
+import {
+  ACCESS_TOKEN_AUDIENCE,
+  ACCESS_TOKEN_ISSUER,
+} from '../../../src/modules/iam/infrastructure/jwt-access-token-issuer';
 import { REQUEST_LIMITS } from '../../../src/shared/infrastructure/http/request-limit.middleware';
 import { TEST_JWT_SECRET, testAppConfig } from '../../test-app-config';
 import { ACME_ID, ACME_ORGANIZER_ID, BUILDING_ADMIN_ID, seedBuilding } from '../seed';
@@ -17,6 +21,10 @@ import { apiDatabaseUrl } from '../test-database-url';
 const PASSWORD = 'correct horse battery staple';
 const ANA_EMAIL = 'ana.acme@example.com';
 const ADMIN_EMAIL = 'building.admin@example.com';
+
+// What a login signs for Ana, and what it signs into every token besides the claims.
+const ORGANIZER_CLAIMS = { sub: ACME_ORGANIZER_ID, role: 'EMPLOYEE', companyId: ACME_ID };
+const ISSUED = { expiresIn: 900, issuer: ACCESS_TOKEN_ISSUER, audience: ACCESS_TOKEN_AUDIENCE };
 
 interface TokenPair {
   accessToken: string;
@@ -93,7 +101,11 @@ describe('Authentication over HTTP', () => {
       });
       await expect(
         jwt.verifyAsync((response.body as TokenPair).accessToken),
-      ).resolves.toMatchObject({ sub: ACME_ORGANIZER_ID, role: 'EMPLOYEE', companyId: ACME_ID });
+      ).resolves.toMatchObject({
+        ...ORGANIZER_CLAIMS,
+        iss: 'room-reservation-api',
+        aud: 'room-reservation-api',
+      });
     });
 
     it('answers a wrong password and an unknown email the same way', async () => {
@@ -292,10 +304,19 @@ describe('Authentication over HTTP', () => {
       expect(response.body).toMatchObject({ code: 'UNAUTHENTICATED' });
     });
 
+    it('accepts a token with the claims, the issuer, the audience and the expiry of a login', async () => {
+      const token = await jwt.signAsync(ORGANIZER_CLAIMS, ISSUED);
+
+      const response = await server().get('/api/v1/me').auth(token, { type: 'bearer' });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ id: ACME_ORGANIZER_ID });
+    });
+
     it('refuses a token signed with another secret', async () => {
       const forged = await new JwtService({
         secret: 'someone-else-secret-of-enough-length',
-      }).signAsync({ sub: BUILDING_ADMIN_ID, role: 'BUILDING_ADMIN', companyId: null });
+      }).signAsync(ORGANIZER_CLAIMS, ISSUED);
 
       const response = await server().get('/api/v1/me').auth(forged, { type: 'bearer' });
 
@@ -303,24 +324,35 @@ describe('Authentication over HTTP', () => {
     });
 
     it('refuses an expired token', async () => {
-      const expired = await jwt.signAsync({
-        sub: ACME_ORGANIZER_ID,
-        role: 'EMPLOYEE',
-        companyId: ACME_ID,
-        exp: Math.floor(Date.now() / 1000) - 60,
-      });
+      const expired = await jwt.signAsync(ORGANIZER_CLAIMS, { ...ISSUED, expiresIn: -60 });
 
       const response = await server().get('/api/v1/me').auth(expired, { type: 'bearer' });
 
       expect(response.status).toBe(401);
     });
 
+    it.each([
+      ['without an issuer', { expiresIn: 900, audience: ACCESS_TOKEN_AUDIENCE }],
+      ['of another issuer', { ...ISSUED, issuer: 'another-api' }],
+      ['without an audience', { expiresIn: 900, issuer: ACCESS_TOKEN_ISSUER }],
+      ['for another audience', { ...ISSUED, audience: 'another-api' }],
+      ['that never expires', { issuer: ACCESS_TOKEN_ISSUER, audience: ACCESS_TOKEN_AUDIENCE }],
+    ])('refuses a token %s, even signed with the secret of the API', async (_case, options) => {
+      const token = await jwt.signAsync(ORGANIZER_CLAIMS, options);
+
+      const response = await server().get('/api/v1/me').auth(token, { type: 'bearer' });
+
+      expect(response.status).toBe(401);
+      expect(response.body).toMatchObject({ code: 'UNAUTHENTICATED' });
+    });
+
     it('refuses an unsigned token (alg none)', async () => {
       const encode = (part: object) => Buffer.from(JSON.stringify(part)).toString('base64url');
       const unsigned = `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
-        sub: BUILDING_ADMIN_ID,
-        role: 'BUILDING_ADMIN',
-        companyId: null,
+        ...ORGANIZER_CLAIMS,
+        iss: ACCESS_TOKEN_ISSUER,
+        aud: ACCESS_TOKEN_AUDIENCE,
+        exp: Math.floor(Date.now() / 1000) + 900,
       })}.`;
 
       const response = await server().get('/api/v1/me').auth(unsigned, { type: 'bearer' });
@@ -329,11 +361,7 @@ describe('Authentication over HTTP', () => {
     });
 
     it('refuses a signed token whose claims are not the ones the API issues', async () => {
-      const odd = await jwt.signAsync({
-        sub: ACME_ORGANIZER_ID,
-        role: 'SUPERUSER',
-        companyId: ACME_ID,
-      });
+      const odd = await jwt.signAsync({ ...ORGANIZER_CLAIMS, role: 'SUPERUSER' }, ISSUED);
 
       const response = await server().get('/api/v1/me').auth(odd, { type: 'bearer' });
 

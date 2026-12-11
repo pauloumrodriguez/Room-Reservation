@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 import { AppModule } from '../../src/app.module';
 import type { AppConfig } from '../../src/config/app-config';
 import { configureApp } from '../../src/configure-app';
+import { JwtAccessTokenIssuer } from '../../src/modules/iam/infrastructure/jwt-access-token-issuer';
 import type { Clock } from '../../src/shared/application/clock';
 import type { Actor } from '../../src/shared/domain/actor';
 import { SystemClock } from '../../src/shared/infrastructure/system-clock';
@@ -41,8 +42,7 @@ export async function startApp(config: Partial<AppConfig> = {}): Promise<INestAp
 
 // The access token a login would give, without paying for Argon2 for every caller.
 export async function accessTokenFor(actor: Actor): Promise<string> {
-  return await new JwtService({ secret: TEST_JWT_SECRET }).signAsync(
-    { sub: actor.id, role: actor.role, companyId: actor.companyId },
-    { expiresIn: 900 },
-  );
+  const issuer = new JwtAccessTokenIssuer(new JwtService({ secret: TEST_JWT_SECRET }));
+
+  return await issuer.issue({ userId: actor.id, role: actor.role, companyId: actor.companyId });
 }

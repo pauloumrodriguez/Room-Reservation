@@ -212,6 +212,8 @@ In plain English: "there cannot be two CONFIRMED rows with the same room_id whos
 2. Session B (company Beta) tries 14:30 to 15:30 in the same room. Postgres makes B wait, because the outcome depends on whether A commits or rolls back.
 3. A commits. B wakes up and receives error 23P01, which the API maps to 409 BOOKING_CONFLICT.
 
+When two overlapping bookings are inserted at the very same moment, each one can find the row of the other before either commits, and then each waits for the other. PostgreSQL notices after one second that the two wait for each other and ends one of them with error 40P01. The API answers that one with 503 SERVICE_UNAVAILABLE and Retry-After: 1, as it does for every wait it gives up on (section 5.8). The other booking is created, and the request that is sent again gets its 409.
+
 Two bookings need no lock between them: the constraint settles the race. The only lock a booking takes is a shared one on its room (section 5.3), and shared locks do not wait for each other.
 
 ### 5.3 Room Changes
@@ -280,7 +282,7 @@ Every wait of this section has an end. The pool of the API sets the same limits 
 | Wait for a connection (maxWait of Prisma) | 3 s   | A request waiting for a free connection of the pool                                                |
 | Transaction (timeout of Prisma)           | 10 s  | A whole transaction, from its first statement to the commit                                        |
 
-PostgreSQL cancels the statement with error 55P03 for the lock and 57014 for the statement, and Prisma gives up with P2028. In every case the transaction is rolled back and TenantDatabase throws DatabaseBusyError, which the API answers with 503 SERVICE_UNAVAILABLE and Retry-After: 1. Nothing was changed, so the client may send the same request again.
+PostgreSQL cancels the statement with error 55P03 for the lock and 57014 for the statement, and Prisma gives up with P2028. A transaction that PostgreSQL ends because it and another one waited for each other (40P01) is treated the same way. In every case the transaction is rolled back and TenantDatabase throws DatabaseBusyError, which the API answers with 503 SERVICE_UNAVAILABLE and Retry-After: 1. Nothing was changed, so the client may send the same request again.
 
 lock_timeout counts one wait at a time. An UPDATE on a row that several transactions share with FOR SHARE waits for each of them in turn, and each wait starts the count again, so statement_timeout is the limit that always holds. The 15 seconds of an idle transaction are longer than the 10 seconds Prisma gives a whole one on purpose: Prisma ends it first, and the database only acts on a transaction that Prisma lost track of.
 
@@ -313,7 +315,7 @@ app_owner, app_user and app_auth are NOLOGIN: nobody signs in as them. The migra
 
 The switch lasts for one transaction, and a transaction can switch back to the role that signed in. The isolation between companies is therefore only as strong as that role is weak. Before it accepts the first request, the API asks the database which role it signed in with, and it refuses to start as a superuser, as a role with BYPASSRLS or as a member of app_owner.
 
-The migrations create app_api without a password, so nobody signs in as it until one is set outside the repository. For local development and for the integration tests, npm run db:dev-role applies prisma/dev-roles.sql, which sets a password that is public on purpose.
+The migrations create app_api without a password, so nobody signs in as it until one is set outside the repository. For local development and for the integration tests, npm run db:dev-role applies prisma/dev-roles.sql, which sets a password that is public on purpose. In production the owner of the database sets it by hand with ALTER ROLE, and it exists nowhere but in the secret that holds DATABASE_URL.
 
 ### 6.2 Per-Transaction Context
 
@@ -451,11 +453,21 @@ schema.prisma cannot express everything in this design: the EXCLUDE constraint, 
 
 The first migration also prepares the cluster. It creates the app_owner and app_user roles when they do not exist yet, creates the btree_gist extension and grants the schema privileges. Then it runs SET ROLE app_owner, so every table, view and function belongs to app_owner, and it ends with RESET ROLE. A later migration creates app_auth and app_api the same way and makes app_api a member of app_user and app_auth. That is why MIGRATION_DATABASE_URL needs a user that can create roles and extensions. Locally it is the postgres superuser.
 
+On a managed PostgreSQL the owner of the database is not a superuser. On Neon, where production runs, it can create roles, but it does not own what another role owns, and SET ROLE only works for a role it was explicitly allowed to switch to, so the first migration would stop at SET ROLE app_owner. Three statements, run once by that owner before the first migration, are all the difference between a new database there and a local one:
+
+```text
+CREATE ROLE app_owner NOLOGIN;
+CREATE ROLE app_user NOLOGIN;
+GRANT app_owner TO CURRENT_USER WITH SET TRUE, INHERIT TRUE;
+```
+
+SET lets a migration switch to app_owner, and INHERIT lets one that does not switch still change a table of app_owner. No migration was changed for it: the first one finds the two roles and goes on. In production the deploy job applies the migrations, before the new version of the API starts (docs/02, Deploy).
+
 To change the schema:
 
 1. Edit schema.prisma.
 2. Run npx prisma migrate dev --create-only with a --name for the change. Prisma writes the SQL it understands into a new migration file without applying it.
-3. Wrap that SQL between SET ROLE app_owner and RESET ROLE, so the new objects also belong to app_owner, and append the hand-written SQL inside the same block. A constraint or an index added to an existing table needs no SET ROLE: it belongs to its table.
+3. Wrap that SQL between SET ROLE app_owner and RESET ROLE, so the new objects also belong to app_owner, and append the hand-written SQL inside the same block. A constraint or an index added to an existing table needs no SET ROLE: it belongs to its table, and the user that migrates may change the tables of app_owner.
 4. Run npm run db:migrate.
 
 Prisma does not undo a migration when one of its statements fails: the statements before it stay applied. A statement that existing rows can refuse, such as a new CHECK, therefore goes first and outside SET ROLE. A failure after SET ROLE is reported as permission denied for table _prisma_migrations, because Prisma records it while the session is still app_owner, and the real error is lost.

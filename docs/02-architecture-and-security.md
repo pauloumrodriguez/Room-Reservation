@@ -68,7 +68,7 @@ The API and the database both sleep when nobody calls. The first request after a
 
 ### Deploy
 
-Every merge into main runs the two jobs of .github/workflows/ci.yml. verify is the same job a pull request runs: format, lint, types, audit, tests and build. deploy runs only on main, only after verify passes and only for the commit main still points to, so a run of an older commit that is started again deploys nothing:
+Every merge into main runs the two jobs of .github/workflows/ci.yml. verify is the same job a pull request runs: format, lint, types, audit, tests and build. deploy runs only on main, only after verify passes, only for the commit main still points to, so a run of an older commit that is started again deploys nothing, and only when the repository has the variables GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_DEPLOY_SERVICE_ACCOUNT, so a copy of it without them deploys nothing either:
 
 1. **Image:** it builds the image and pushes it to Artifact Registry, tagged with the commit.
 2. **Migrations:** it applies them with prisma migrate deploy, as the owner of the database, before the new revision exists. A migration therefore has to work with the code that is still serving: it only adds, and what it replaces is removed in a later release.

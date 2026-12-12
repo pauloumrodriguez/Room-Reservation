@@ -68,11 +68,12 @@ jobs:
 
   # The only way to production: every merge into main that passes verify. It signs in to
   # Google Cloud with the identity GitHub gives this run of this repository (Workload
-  # Identity Federation), so the repository keeps no key and no password.
+  # Identity Federation), so the repository keeps no key and no password. A repository
+  # without the variables of Google Cloud, such as a fork, verifies and deploys nothing.
   deploy:
     name: Deploy to Cloud Run
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

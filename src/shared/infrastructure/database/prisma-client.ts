@@ -37,6 +37,20 @@ export interface PrismaClientOptions {
   limits?: Partial<DatabaseLimits>;
 }
 
+// What every connection asks the database for when it opens. All of it goes in the one
+// startup parameter options: some proxies in front of PostgreSQL, such as the one of
+// Neon, pass that one on and silently drop the others.
+export function sessionOptions(limits: DatabaseLimits): string {
+  return [
+    `TimeZone=${SESSION_TIME_ZONE}`,
+    `lock_timeout=${String(limits.lockMs)}`,
+    `statement_timeout=${String(limits.statementMs)}`,
+    `idle_in_transaction_session_timeout=${String(limits.idleInTransactionMs)}`,
+  ]
+    .map((setting) => `-c ${setting}`)
+    .join(' ');
+}
+
 // The one place that opens the connection pool of the API. The API, the seed script
 // and the integration tests all build their client here, so the three of them reach
 // the database in the same way.
@@ -50,10 +64,7 @@ export function createPrismaClient(
   const adapter = new PrismaPg({
     connectionString: databaseUrl,
     max: options.maxConnections ?? DEFAULT_MAX_CONNECTIONS,
-    options: `-c TimeZone=${SESSION_TIME_ZONE}`,
-    lock_timeout: limits.lockMs,
-    statement_timeout: limits.statementMs,
-    idle_in_transaction_session_timeout: limits.idleInTransactionMs,
+    options: sessionOptions(limits),
   });
 
   return new PrismaClient({

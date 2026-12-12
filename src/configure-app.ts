@@ -25,6 +25,7 @@ import {
   documentationPolicy,
   securityHeaders,
 } from './shared/infrastructure/http/security-headers.middleware';
+import { refuseUnusableInput } from './shared/infrastructure/http/unusable-input.middleware';
 import { createValidationPipe } from './shared/infrastructure/http/validation-pipe';
 import { SystemClock } from './shared/infrastructure/system-clock';
 
@@ -60,6 +61,7 @@ export function configureApp(
   // already here: the one of forms left here reads no content type at all.
   app.useBodyParser('json', { limit: MAX_BODY_BYTES });
   app.useBodyParser('urlencoded', { type: () => false });
+  app.use(`/${API_PREFIX}`, refuseUnusableInput);
 
   // After the prefix, so the document has the real paths, and after the request id,
   // so /docs answers with one too.

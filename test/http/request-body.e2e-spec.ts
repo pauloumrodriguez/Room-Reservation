@@ -115,6 +115,48 @@ describe('Request body', () => {
     });
   });
 
+  describe('shape', () => {
+    it('refuses a body nested deeper than any route takes, before the validation follows it', async () => {
+      const response = await post()
+        .type('json')
+        .send(`{"text":${'['.repeat(1500)}${']'.repeat(1500)}}`);
+
+      expect(response.status).toBe(400);
+      expect(response.headers['content-type']).toMatch(/^application\/problem\+json/);
+      expect(response.body).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        errors: [{ field: 'body', code: 'NESTED_TOO_DEEP' }],
+      });
+    });
+
+    it('leaves a body nested within the limit to the validation of the route', async () => {
+      const response = await post().send({ text: [[['deep enough']]] });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ errors: [{ field: 'text', code: 'IS_STRING' }] });
+    });
+
+    it('refuses the character U+0000 in the body, which the database stores in no text', async () => {
+      const response = await post().send({ text: 'Acme\u0000Corp' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        errors: [{ field: 'body', code: 'NUL_CHARACTER' }],
+      });
+    });
+
+    it('refuses the character U+0000 in the query string', async () => {
+      const response = await post().query('search=Acme%00Corp').send({ text: 'hello' });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        errors: [{ field: 'query', code: 'NUL_CHARACTER' }],
+      });
+    });
+  });
+
   describe('format', () => {
     it('reads JSON', async () => {
       const response = await post().send({ text: 'hello' });

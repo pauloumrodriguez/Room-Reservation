@@ -557,6 +557,27 @@
               }
             }
           },
+          "400": {
+            "description": "The request is badly written: invalid JSON, a missing field, a wrong type or a date without an offset.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
           "401": {
             "description": "The access token is missing, invalid or expired, or the credentials are wrong.",
             "content": {

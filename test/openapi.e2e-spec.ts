@@ -19,7 +19,7 @@ const ERRORS_BY_OPERATION: Readonly<Record<string, readonly number[]>> = {
   'POST /api/v1/auth/login': [400, 401, 429],
   'POST /api/v1/auth/refresh': [400, 401],
   'POST /api/v1/auth/logout': [400, 401],
-  'GET /api/v1/me': [401],
+  'GET /api/v1/me': [400, 401],
   'POST /api/v1/companies': [400, 401, 403, 409],
   'GET /api/v1/companies': [400, 401, 403],
   'GET /api/v1/companies/{companyId}': [400, 401, 403, 404],

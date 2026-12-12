@@ -80,6 +80,48 @@ describe('The way in to the API, on its real routes', () => {
     });
   });
 
+  describe('a request no route can use', () => {
+    it('gets 400 for a body nested thousands of levels deep, even from a caller without a token', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .type('json')
+        .send(`${'['.repeat(1500)}${']'.repeat(1500)}`);
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        errors: [{ field: 'body', code: 'NESTED_TOO_DEEP' }],
+      });
+    });
+
+    it('gets 400, and not a fault of the database, for the character U+0000 in a name', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/api/v1/rooms')
+        .auth(admin, { type: 'bearer' })
+        .send({ name: 'Sala\u0000Ipê', capacity: 8 });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        code: 'VALIDATION_ERROR',
+        errors: [{ field: 'body', code: 'NUL_CHARACTER' }],
+      });
+      await expect(prisma.room.count({ where: { name: { contains: 'Ipê' } } })).resolves.toBe(0);
+    });
+
+    it.each(['/api/v1/rooms?search=%00', '/api/v1/me?any=%00'])(
+      'gets 400 for the character U+0000 in the query string of %s',
+      async (path) => {
+        const response = await request(app.getHttpServer()).get(path).auth(ana, { type: 'bearer' });
+
+        expect(response.status).toBe(400);
+        expect(response.body).toMatchObject({
+          code: 'VALIDATION_ERROR',
+          errors: [{ field: 'query', code: 'NUL_CHARACTER' }],
+        });
+      },
+    );
+  });
+
   describe('what a response says about caching', () => {
     it('forbids keeping the answer of a route, which depends on who asks', async () => {
       const response = await request(app.getHttpServer())

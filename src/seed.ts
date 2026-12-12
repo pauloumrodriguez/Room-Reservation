@@ -1,11 +1,9 @@
 import { existsSync } from 'node:fs';
 
-import { PrismaPg } from '@prisma/adapter-pg';
-
 import { loadSeedConfig } from './config/seed-config';
-import { PrismaClient } from './generated/prisma/client';
 import { Argon2PasswordHasher } from './modules/iam/infrastructure/argon2-password-hasher';
 import { seedBuildingAdmin } from './modules/iam/infrastructure/seed-building-admin';
+import { createPrismaClient } from './shared/infrastructure/database/prisma-client';
 import { TenantContext } from './shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from './shared/infrastructure/database/tenant-database';
 import { UuidV7Generator } from './shared/infrastructure/uuid-v7-generator';
@@ -17,7 +15,7 @@ async function seed(): Promise<void> {
   }
 
   const { databaseUrl, admin } = loadSeedConfig(process.env);
-  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
+  const prisma = createPrismaClient(databaseUrl);
   const context = new TenantContext();
 
   try {

@@ -63,7 +63,7 @@ function command(actor: Actor, overrides: Partial<CreateUserData> = {}): CreateU
 }
 
 describe('CreateUserHandler', () => {
-  it('creates an active user with the hash of the password and returns its id', async () => {
+  it('creates an active user and returns its id', async () => {
     const { users, handler } = await setup();
 
     const id = await handler.execute(command(buildingAdmin, { role: 'COMPANY_ADMIN' }));
@@ -74,13 +74,20 @@ describe('CreateUserHandler', () => {
       companyId: 'acme',
       name: 'Bruno Lima',
       email: 'bruno@acme.com',
-      passwordHash: 'hashed:Initial-Passw0rd',
       role: 'COMPANY_ADMIN',
       isActive: true,
       deactivatedAt: null,
       createdAt: NOW,
       updatedAt: NOW,
     });
+  });
+
+  it('hands the repository the hash of the password, never the password', async () => {
+    const { users, handler } = await setup();
+
+    const id = await handler.execute(command(acmeAdmin));
+
+    expect(users.passwordHashOf(id)).toBe('hashed:Initial-Passw0rd');
   });
 
   it('holds the company and adds the user in one transaction of that company', async () => {

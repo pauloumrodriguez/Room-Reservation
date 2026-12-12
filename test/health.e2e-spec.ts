@@ -1,28 +1,22 @@
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import type { App } from 'supertest/types';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
+import { testAppConfig } from './test-app-config';
 
 describe('GET /health', () => {
-  let app: INestApplication<App>;
+  let app: NestExpressApplication;
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       // The database is never reached: /health does not query it, and the guard
       // refuses /me before any query.
-      imports: [
-        AppModule.register({
-          port: 0,
-          databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
-          jwtSecret: 'a-secret-for-the-e2e-tests-only-32+',
-        }),
-      ],
+      imports: [AppModule.register(testAppConfig())],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestExpressApplication>();
     configureApp(app);
     await app.init();
   });

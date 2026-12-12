@@ -1,0 +1,10 @@
+# Nothing reaches the build but what the image is made of: no .env, no .git, no tests.
+*
+!package.json
+!package-lock.json
+!prisma.config.ts
+!tsconfig.json
+!tsconfig.build.json
+!prisma
+!src
+src/generated

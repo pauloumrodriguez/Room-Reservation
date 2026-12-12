@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer commit of a pull request replaces the run of the older one. On main nothing is
+# cancelled: a deploy stopped halfway could leave a migration half applied.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -63,3 +65,109 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  # The only way to production: every merge into main that passes verify. It signs in to
+  # Google Cloud with the identity GitHub gives this run of this repository (Workload
+  # Identity Federation), so the repository keeps no key and no password. A repository
+  # without the variables of Google Cloud, such as a fork, verifies and deploys nothing.
+  deploy:
+    name: Deploy to Cloud Run
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: southamerica-east1
+      SERVICE: room-reservation-api
+      IMAGE: southamerica-east1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/room-reservation/api:${{ github.sha }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v5
+
+      # A run of an older commit, started again from the Actions page, would put old
+      # code in front of a newer schema.
+      - name: Stop when main has moved on
+        run: |
+          tip="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error::main is at $tip, and this run is of $GITHUB_SHA. Only the latest commit of main is deployed."
+            exit 1
+          fi
+
+      - name: Sign in to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build the image
+        run: docker build --tag "$IMAGE" .
+
+      - name: Push the image
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker push "$IMAGE"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Before the new revision: a migration must work with the code that is still
+      # serving, so it only adds. What it replaces is removed in a later release.
+      - name: Apply the migrations
+        run: |
+          MIGRATION_DATABASE_URL="$(gcloud secrets versions access latest --secret migration-database-url --project "$PROJECT_ID")"
+          echo "::add-mask::$MIGRATION_DATABASE_URL"
+          export MIGRATION_DATABASE_URL
+          npx prisma migrate deploy
+
+      - name: Remember the revision that is serving
+        id: previous
+        run: |
+          revision="$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.traffic[0].revisionName)' 2>/dev/null || true)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      # Cloud Run only sends requests to the new revision after its container starts,
+      # and the API only starts after it checked its role and its session in the database.
+      # Who may call the service is not set here: it was created open to the internet, and
+      # the identity of this job cannot change that.
+      - name: Deploy the new revision
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT_ID" \
+            --region "$REGION" \
+            --image "$IMAGE" \
+            --service-account "room-reservation-api@$PROJECT_ID.iam.gserviceaccount.com" \
+            --cpu 1 \
+            --memory 512Mi \
+            --min-instances 0 \
+            --max-instances 2 \
+            --set-env-vars NODE_ENV=production,TRUST_PROXY_HOPS=1 \
+            --set-secrets DATABASE_URL=database-url:latest,JWT_SECRET=jwt-secret:latest \
+            --quiet
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --to-latest --quiet
+
+      - name: Check the new revision
+        id: check
+        run: |
+          url="$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.url)')"
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors "$url/health"
+
+      - name: Go back to the previous revision
+        if: failure() && steps.check.conclusion == 'failure' && steps.previous.outputs.revision != ''
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.revision }}
+        run: |
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --to-revisions "$PREVIOUS=100" --quiet

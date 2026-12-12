@@ -26,7 +26,7 @@ import {
   BUILDING_ADMIN_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -63,6 +63,7 @@ const instantHasher: PasswordHasher = {
 // decides on what the first left: nobody is left active in a deactivated company.
 describe('User creation and the deactivation of the company', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
 
@@ -124,8 +125,9 @@ describe('User creation and the deactivation of the company', () => {
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
   });
 
   beforeEach(async () => {
@@ -134,6 +136,7 @@ describe('User creation and the deactivation of the company', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

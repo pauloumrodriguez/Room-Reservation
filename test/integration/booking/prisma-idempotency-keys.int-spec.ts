@@ -4,7 +4,7 @@ import { PrismaIdempotencyKeys } from '../../../src/modules/booking/infrastructu
 import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import { ACME_EMPLOYEE, ACME_GUEST_ID, ACME_ID, ACME_ORGANIZER_ID, seedBuilding } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const KEY = '50000000-0000-4000-8000-000000000001';
@@ -28,14 +28,16 @@ function reservation(overrides: Partial<KeyReservation> = {}): KeyReservation {
 
 describe('PrismaIdempotencyKeys', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let keys: PrismaIdempotencyKeys;
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     keys = new PrismaIdempotencyKeys(database);
   });
 
@@ -45,11 +47,13 @@ describe('PrismaIdempotencyKeys', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
+  // A key is reserved by the command that creates the booking, inside its unit of work.
   const reserve = (overrides: Partial<KeyReservation> = {}) =>
-    context.run(ACME_EMPLOYEE, () => keys.reserve(reservation(overrides)));
+    context.run(ACME_EMPLOYEE, () => database.run(() => keys.reserve(reservation(overrides))));
 
   it('reserves a free key for the booking of the request, with the hash of the request', async () => {
     await expect(reserve()).resolves.toEqual({ bookingId: FIRST_BOOKING_ID, sameRequest: true });

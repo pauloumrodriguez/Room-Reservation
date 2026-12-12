@@ -1,7 +1,10 @@
 import type { Prisma, PrismaClient } from '../../../src/generated/prisma/client';
 import { CompanyOutOfReachError } from '../../../src/shared/infrastructure/database/company-out-of-reach.error';
+import { DatabaseBusyError } from '../../../src/shared/infrastructure/database/database-busy.error';
 import { InactiveActorError } from '../../../src/shared/infrastructure/database/inactive-actor.error';
 import { MissingTenantContextError } from '../../../src/shared/infrastructure/database/missing-tenant-context.error';
+import { NestedTransactionError } from '../../../src/shared/infrastructure/database/nested-transaction.error';
+import { postgresErrorCode } from '../../../src/shared/infrastructure/database/postgres-error-code';
 import {
   TenantContext,
   type Tenant,
@@ -21,11 +24,13 @@ import {
   MAIN_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
 const DEACTIVATED_AT = new Date('2030-06-01T12:00:00Z');
+const PERMISSION_DENIED = '42501';
+const READ_ONLY_TRANSACTION = '25006';
 
 interface SessionInfo {
   currentUser: string;
@@ -36,15 +41,17 @@ interface SessionInfo {
 
 describe('TenantDatabase', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
 
   beforeAll(() => {
+    prisma = connect();
     // A single connection makes every transaction reuse the same session,
     // which is what lets the leak test below see a value that stuck to it.
-    prisma = connect({ maxConnections: 1 });
+    api = connectAsApi({ maxConnections: 1 });
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
   });
 
   beforeEach(async () => {
@@ -53,6 +60,7 @@ describe('TenantDatabase', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
@@ -97,10 +105,10 @@ describe('TenantDatabase', () => {
   it('leaves nothing behind on the connection once the transaction ends', async () => {
     await context.run(ACME_EMPLOYEE, () => database.transaction((tx) => readSession(tx)));
 
-    const session = await readSession(prisma);
+    const session = await readSession(api);
 
     expect(session).toEqual([
-      { currentUser: 'postgres', userId: null, companyId: null, role: null },
+      { currentUser: 'app_api', userId: null, companyId: null, role: null },
     ]);
   });
 
@@ -112,23 +120,23 @@ describe('TenantDatabase', () => {
     expect(companies).toEqual([{ name: 'Acme' }]);
   });
 
-  it('runs anonymous work as app_user with no tenant, even inside a tenant context', async () => {
+  it('runs anonymous work as app_auth with no tenant, even inside a tenant context', async () => {
     const session = await context.run(ACME_EMPLOYEE, () =>
       database.anonymousTransaction((tx) => readSession(tx)),
     );
 
     expect(session).toEqual([
-      { currentUser: 'app_user', userId: null, companyId: null, role: null },
+      { currentUser: 'app_auth', userId: null, companyId: null, role: null },
     ]);
   });
 
-  it('lets anonymous work see no company and no user', async () => {
-    const rows = await database.anonymousTransaction(async (tx) => ({
-      companies: await tx.company.count(),
-      users: await tx.user.count(),
-    }));
+  it.each<[string, (tx: Prisma.TransactionClient) => Promise<unknown>]>([
+    ['companies', (tx) => tx.company.count()],
+    ['users', (tx) => tx.user.count()],
+  ])('keeps anonymous work away from %s', async (_table, read) => {
+    const refusal = await database.anonymousTransaction(read).catch((error: unknown) => error);
 
-    expect(rows).toEqual({ companies: 0, users: 0 });
+    expect(postgresErrorCode(refusal)).toBe(PERMISSION_DENIED);
   });
 
   it('lets the BUILDING_ADMIN see every company', async () => {
@@ -141,61 +149,44 @@ describe('TenantDatabase', () => {
     expect(companies).toEqual([{ name: 'Acme' }, { name: 'Beta' }]);
   });
 
-  describe('the caller', () => {
-    // Arrange and assert through a pool of their own: the pool under test has a single
-    // connection, which a transaction held open keeps busy.
-    let admin: PrismaClient;
-
-    beforeAll(() => {
-      admin = connect({ maxConnections: 2 });
+  // Async functions, so the update starts when called: a Prisma query waits for an await.
+  const deactivateUser = async (id: string): Promise<void> => {
+    await prisma.user.update({
+      where: { id },
+      data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
     });
+  };
 
-    afterAll(async () => {
-      await admin.$disconnect();
+  const deactivateCompany = async (id: string): Promise<void> => {
+    await prisma.company.update({
+      where: { id },
+      data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
     });
+  };
 
-    // Async functions, so the update starts when called: a Prisma query waits for an await.
-    const deactivateUser = async (id: string): Promise<void> => {
-      await admin.user.update({
-        where: { id },
-        data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
-      });
-    };
+  // A read is any work started outside a unit of work; a command runs inside one.
+  const read = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> =>
+    context.run(tenant, () => database.transaction(work));
+  const command = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> =>
+    context.run(tenant, () => database.run(work));
+  const session = (): Promise<SessionInfo[]> => database.transaction((tx) => readSession(tx));
 
-    const deactivateCompany = async (id: string): Promise<void> => {
-      await admin.company.update({
-        where: { id },
-        data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
-      });
-    };
-
-    const transactionOf = (tenant: Tenant) =>
-      context.run(tenant, () => database.transaction((tx) => readSession(tx)));
-
-    it('refuses a caller deactivated after the access token was issued, before the work runs', async () => {
+  describe.each([
+    ['a read', read],
+    ['a command', command],
+  ])('the caller of %s', (_kind, open) => {
+    it('is refused once deactivated, before the work runs', async () => {
       await deactivateUser(ACME_ORGANIZER_ID);
       const work = jest.fn(() => Promise.resolve());
 
-      await expect(
-        context.run(ACME_EMPLOYEE, () => database.transaction(work)),
-      ).rejects.toBeInstanceOf(InactiveActorError);
+      await expect(open(ACME_EMPLOYEE, work)).rejects.toBeInstanceOf(InactiveActorError);
       expect(work).not.toHaveBeenCalled();
     });
 
-    it('refuses a caller whose company was deactivated', async () => {
+    it('is refused once their company is deactivated', async () => {
       await deactivateCompany(ACME_ID);
 
-      await expect(transactionOf(ACME_EMPLOYEE)).rejects.toBeInstanceOf(InactiveActorError);
-    });
-
-    it('refuses a deactivated BUILDING_ADMIN, inside a company too', async () => {
-      await deactivateUser(BUILDING_ADMIN_ID);
-
-      await expect(
-        context.run(BUILDING_ADMIN, () =>
-          database.runInCompany(ACME_ID, () => database.transaction((tx) => readSession(tx))),
-        ),
-      ).rejects.toBeInstanceOf(InactiveActorError);
+      await expect(open(ACME_EMPLOYEE, session)).rejects.toBeInstanceOf(InactiveActorError);
     });
 
     it.each<[string, Tenant]>([
@@ -205,60 +196,49 @@ describe('TenantDatabase', () => {
       ['a role the user does not have', { ...ACME_EMPLOYEE, role: 'COMPANY_ADMIN' }],
       ['a company the user does not belong to', { ...ACME_EMPLOYEE, companyId: BETA_ID }],
       ['the BUILDING_ADMIN role for an employee', { ...BUILDING_ADMIN, userId: ACME_ORGANIZER_ID }],
-    ])('refuses a tenant that names %s', async (_case, tenant) => {
-      await expect(transactionOf(tenant)).rejects.toBeInstanceOf(InactiveActorError);
+    ])('is refused when the tenant names %s', async (_case, tenant) => {
+      await expect(open(tenant, session)).rejects.toBeInstanceOf(InactiveActorError);
     });
 
-    it('lets the scripts of the operator run with no caller', async () => {
-      const session = await transactionOf({ ...BUILDING_ADMIN, userId: null });
-
-      expect(session).toEqual([
+    it('may be missing, for the scripts of the operator', async () => {
+      await expect(open({ ...BUILDING_ADMIN, userId: null }, session)).resolves.toEqual([
         { currentUser: 'app_user', userId: null, companyId: null, role: 'BUILDING_ADMIN' },
       ]);
     });
+  });
 
-    it('makes a deactivation wait for the transactions of the caller in progress', async () => {
+  it('refuses a deactivated BUILDING_ADMIN inside a company too', async () => {
+    await deactivateUser(BUILDING_ADMIN_ID);
+
+    await expect(
+      context.run(BUILDING_ADMIN, () => database.runInCompany(ACME_ID, session)),
+    ).rejects.toBeInstanceOf(InactiveActorError);
+  });
+
+  // A command holds its caller and the caller's company until it commits, so what it
+  // writes was decided by someone who was active the whole time.
+  describe('a command', () => {
+    it.each<[string, () => Promise<void>]>([
+      ['the caller', () => deactivateUser(ACME_ORGANIZER_ID)],
+      ['their company', () => deactivateCompany(ACME_ID)],
+    ])('makes a deactivation of %s wait until it ends', async (_case, deactivate) => {
       const workDone = gate();
       let started = false;
 
-      const work = context.run(ACME_EMPLOYEE, () =>
-        database.transaction(async () => {
-          started = true;
-          await workDone.opened;
-        }),
-      );
+      const work = command(ACME_EMPLOYEE, async () => {
+        started = true;
+        await workDone.opened;
+      });
       await waitUntil(() => started);
 
-      const deactivation = deactivateUser(ACME_ORGANIZER_ID);
-      await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+      const deactivation = deactivate();
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
 
       workDone.open();
       await work;
       await deactivation;
 
-      await expect(transactionOf(ACME_EMPLOYEE)).rejects.toBeInstanceOf(InactiveActorError);
-    });
-
-    it('makes a company deactivation wait for the transactions of its people in progress', async () => {
-      const workDone = gate();
-      let started = false;
-
-      const work = context.run(ACME_EMPLOYEE, () =>
-        database.transaction(async () => {
-          started = true;
-          await workDone.opened;
-        }),
-      );
-      await waitUntil(() => started);
-
-      const deactivation = deactivateCompany(ACME_ID);
-      await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
-
-      workDone.open();
-      await work;
-      await deactivation;
-
-      await expect(transactionOf(ACME_EMPLOYEE)).rejects.toBeInstanceOf(InactiveActorError);
+      await expect(command(ACME_EMPLOYEE, session)).rejects.toBeInstanceOf(InactiveActorError);
     });
 
     it.each<[string, (tx: Prisma.TransactionClient) => Promise<unknown>]>([
@@ -284,15 +264,15 @@ describe('TenantDatabase', () => {
         const deactivationDone = gate();
         let deactivated = false;
 
-        const deactivation = admin.$transaction(async (tx) => {
+        const deactivation = prisma.$transaction(async (tx) => {
           await deactivate(tx);
           deactivated = true;
           await deactivationDone.opened;
         });
         await waitUntil(() => deactivated);
 
-        const refused = transactionOf(ACME_EMPLOYEE).catch((error: unknown) => error);
-        await waitUntil(async () => (await sessionsWaitingForALock(admin)) === 1);
+        const refused = command(ACME_EMPLOYEE, session).catch((error: unknown) => error);
+        await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
 
         deactivationDone.open();
         await deactivation;
@@ -300,6 +280,217 @@ describe('TenantDatabase', () => {
         await expect(refused).resolves.toBeInstanceOf(InactiveActorError);
       },
     );
+  });
+
+  // A read only asks whether its caller is active. It holds nobody, so reads that never
+  // stop coming cannot keep a deactivation waiting, and it changes nothing.
+  describe('a read', () => {
+    it.each<[string, () => Promise<void>]>([
+      ['the caller', () => deactivateUser(ACME_ORGANIZER_ID)],
+      ['their company', () => deactivateCompany(ACME_ID)],
+    ])('does not make a deactivation of %s wait', async (_case, deactivate) => {
+      const workDone = gate();
+      let started = false;
+
+      const work = read(ACME_EMPLOYEE, async () => {
+        started = true;
+        await workDone.opened;
+      });
+      await waitUntil(() => started);
+
+      await deactivate();
+
+      workDone.open();
+      await work;
+      await expect(read(ACME_EMPLOYEE, session)).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it('does not wait for a deactivation in progress: the caller is active until it commits', async () => {
+      const deactivationDone = gate();
+      let deactivated = false;
+
+      const deactivation = prisma.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: ACME_ORGANIZER_ID },
+          data: { isActive: false, deactivatedAt: DEACTIVATED_AT },
+        });
+        deactivated = true;
+        await deactivationDone.opened;
+      });
+      await waitUntil(() => deactivated);
+
+      await expect(read(ACME_EMPLOYEE, session)).resolves.toHaveLength(1);
+
+      deactivationDone.open();
+      await deactivation;
+      await expect(read(ACME_EMPLOYEE, session)).rejects.toBeInstanceOf(InactiveActorError);
+    });
+
+    it.each<[string, (tx: Prisma.TransactionClient) => Promise<unknown>]>([
+      ['write', (tx) => tx.room.update({ where: { id: MAIN_ROOM_ID }, data: { name: 'Other' } })],
+      [
+        'lock a row',
+        (tx) => tx.$queryRaw`SELECT id FROM rooms WHERE id = ${MAIN_ROOM_ID}::uuid FOR UPDATE`,
+      ],
+    ])('cannot %s: that takes a unit of work', async (_case, work) => {
+      const refusal = await context
+        .run(BUILDING_ADMIN, () => database.transaction(work))
+        .catch((error: unknown) => error);
+
+      expect(postgresErrorCode(refusal)).toBe(READ_ONLY_TRANSACTION);
+    });
+  });
+
+  // The pool under test has a single connection: a second transaction opened while one
+  // is in progress would wait for a connection that is not coming back.
+  describe('a transaction asked for inside another', () => {
+    it('joins the unit of work in progress', async () => {
+      const sessions = await command(BUILDING_ADMIN, () =>
+        database.run(() => database.transaction((tx) => readSession(tx))),
+      );
+
+      expect(sessions).toHaveLength(1);
+    });
+
+    it.each<[string, (work: () => Promise<void>) => Promise<void>]>([
+      ['a unit of work inside a read', (work) => database.transaction(() => database.run(work))],
+      [
+        'a unit of work of a company inside a read',
+        (work) => database.transaction(() => database.runInCompany(ACME_ID, work)),
+      ],
+      [
+        'a unit of work of a company inside another unit of work',
+        (work) => database.run(() => database.runInCompany(ACME_ID, work)),
+      ],
+      [
+        'anonymous work inside a unit of work',
+        (work) => database.run(() => database.anonymousTransaction(work)),
+      ],
+      [
+        'anonymous work inside a read',
+        (work) => database.transaction(() => database.anonymousTransaction(work)),
+      ],
+    ])('refuses %s, at once', async (_case, nest) => {
+      const work = jest.fn(() => Promise.resolve());
+
+      await expect(context.run(BUILDING_ADMIN, () => nest(work))).rejects.toBeInstanceOf(
+        NestedTransactionError,
+      );
+      expect(work).not.toHaveBeenCalled();
+    });
+  });
+
+  // The limits themselves are in prisma-client.ts. They are shortened here, so the
+  // tests do not wait for the real ones.
+  describe('a database that takes too long', () => {
+    let hurried: PrismaClient;
+    let hurriedDatabase: TenantDatabase;
+
+    beforeAll(() => {
+      hurried = connectAsApi({
+        maxConnections: 1,
+        limits: { lockMs: 200, statementMs: 400, connectionWaitMs: 200, transactionMs: 600 },
+      });
+      hurriedDatabase = new TenantDatabase(hurried, context);
+    });
+
+    afterAll(async () => {
+      await hurried.$disconnect();
+    });
+
+    const pause = (milliseconds: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+    it('gives up on a row another transaction keeps locked', async () => {
+      const holderDone = gate();
+      let locked = false;
+
+      const holder = prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM rooms WHERE id = ${MAIN_ROOM_ID}::uuid FOR UPDATE`;
+        locked = true;
+        await holderDone.opened;
+      });
+      await waitUntil(() => locked);
+
+      await expect(
+        context.run(BUILDING_ADMIN, () =>
+          hurriedDatabase.run(() =>
+            hurriedDatabase.transaction(
+              (tx) =>
+                tx.$queryRaw`SELECT id FROM rooms WHERE id = ${MAIN_ROOM_ID}::uuid FOR UPDATE`,
+            ),
+          ),
+        ),
+      ).rejects.toBeInstanceOf(DatabaseBusyError);
+
+      holderDone.open();
+      await holder;
+    });
+
+    it('gives up on a statement that runs past its limit', async () => {
+      await expect(
+        context.run(ACME_EMPLOYEE, () =>
+          hurriedDatabase.transaction((tx) => tx.$queryRaw`SELECT pg_sleep(2)`),
+        ),
+      ).rejects.toBeInstanceOf(DatabaseBusyError);
+    });
+
+    it('gives up on a transaction that stays open past its limit, and keeps nothing of it', async () => {
+      await expect(
+        context.run(BUILDING_ADMIN, () =>
+          hurriedDatabase.run(async () => {
+            await hurriedDatabase.transaction((tx) =>
+              tx.room.update({ where: { id: MAIN_ROOM_ID }, data: { name: 'Too late' } }),
+            );
+            await pause(900);
+          }),
+        ),
+      ).rejects.toBeInstanceOf(DatabaseBusyError);
+
+      await expect(
+        prisma.room.findUniqueOrThrow({ where: { id: MAIN_ROOM_ID }, select: { name: true } }),
+      ).resolves.toEqual({ name: 'Main' });
+    });
+
+    it('gives up waiting for a connection when every one of them is in use', async () => {
+      const workDone = gate();
+      let started = false;
+
+      const work = context.run(ACME_EMPLOYEE, () =>
+        hurriedDatabase.transaction(async () => {
+          started = true;
+          await workDone.opened;
+        }),
+      );
+      await waitUntil(() => started);
+
+      await expect(
+        context.run(ACME_EMPLOYEE, () => hurriedDatabase.transaction((tx) => readSession(tx))),
+      ).rejects.toBeInstanceOf(DatabaseBusyError);
+
+      workDone.open();
+      await work;
+    });
+
+    it('keeps the reason, for the logs', async () => {
+      const refusal = await context
+        .run(ACME_EMPLOYEE, () =>
+          hurriedDatabase.transaction((tx) => tx.$queryRaw`SELECT pg_sleep(2)`),
+        )
+        .catch((error: unknown) => error);
+
+      expect(postgresErrorCode((refusal as Error).cause)).toBe('57014');
+    });
+
+    it('passes on any other error as it is', async () => {
+      const failure = new Error('Something broke in the work.');
+
+      await expect(
+        context.run(ACME_EMPLOYEE, () =>
+          hurriedDatabase.transaction(() => Promise.reject(failure)),
+        ),
+      ).rejects.toBe(failure);
+    });
   });
 
   describe('runInCompany', () => {

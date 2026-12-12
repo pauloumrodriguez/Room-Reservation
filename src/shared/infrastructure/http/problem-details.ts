@@ -1,6 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 
-import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus } from '@nestjs/common';
 
 import { DomainError } from '../../domain/domain-error';
 import { RuleViolationsError } from '../../domain/rule-violations-error';
@@ -35,9 +35,23 @@ const UNEXPECTED: Problem = {
   detail: 'An unexpected error occurred.',
 };
 
+// Errors Express reports in its own words, said in the words of the API.
+const DETAIL_BY_STATUS: Readonly<Record<number, string>> = {
+  [HttpStatus.PAYLOAD_TOO_LARGE]: 'The body of the request is too large.',
+};
+
 // Decides what the client is told about an error. Anything the API does not
 // recognize becomes a 500 without its message, which could expose internals.
+// Every 401 also says how to authenticate, as HTTP asks of that status.
 export function problemFrom(error: unknown): Problem {
+  const problem = describe(error);
+
+  return problem.status === (HttpStatus.UNAUTHORIZED as number)
+    ? { ...problem, headers: { ...problem.headers, 'WWW-Authenticate': 'Bearer' } }
+    : problem;
+}
+
+function describe(error: unknown): Problem {
   if (error instanceof RequestValidationError) {
     return {
       status: HttpStatus.BAD_REQUEST,
@@ -68,12 +82,24 @@ export function problemFrom(error: unknown): Problem {
   }
 
   if (error instanceof HttpException) {
-    const code =
-      error instanceof BadRequestException
-        ? 'VALIDATION_ERROR'
-        : codeForHttpStatus(error.getStatus());
+    const status = error.getStatus();
 
-    return { status: error.getStatus(), code, detail: error.message };
+    // A fault of the server keeps its status, which tells the client whether to try
+    // again, and loses its message, which was written for the log.
+    if (status >= (HttpStatus.INTERNAL_SERVER_ERROR as number)) {
+      return status === UNEXPECTED.status
+        ? UNEXPECTED
+        : { ...UNEXPECTED, status, code: codeForHttpStatus(status) };
+    }
+
+    return {
+      status,
+      code:
+        status === (HttpStatus.BAD_REQUEST as number)
+          ? 'VALIDATION_ERROR'
+          : codeForHttpStatus(status),
+      detail: DETAIL_BY_STATUS[status] ?? error.message,
+    };
   }
 
   return UNEXPECTED;

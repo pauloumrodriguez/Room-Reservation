@@ -19,3 +19,14 @@ export function testDatabaseUrl(): string {
 
   return url;
 }
+
+// The code under test signs in as the API does everywhere: as app_api, the login role
+// with no privileges of its own. Its password comes from prisma/dev-roles.sql.
+export function apiDatabaseUrl(): string {
+  const url = new URL(testDatabaseUrl());
+
+  url.username = 'app_api';
+  url.password = 'app_api';
+
+  return url.toString();
+}

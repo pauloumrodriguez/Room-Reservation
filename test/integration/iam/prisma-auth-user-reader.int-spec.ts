@@ -11,18 +11,20 @@ import {
   BUILDING_ADMIN_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
 
 // Login and refresh run with no tenant: the reader must work outside any context.
 describe('PrismaAuthUserReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let users: PrismaAuthUserReader;
 
   beforeAll(async () => {
     prisma = connect();
-    users = new PrismaAuthUserReader(new TenantDatabase(prisma, new TenantContext()));
+    api = connectAsApi();
+    users = new PrismaAuthUserReader(new TenantDatabase(api, new TenantContext()));
     await clearDatabase(prisma);
     await seedBuilding(prisma);
     await prisma.company.update({
@@ -32,6 +34,7 @@ describe('PrismaAuthUserReader', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

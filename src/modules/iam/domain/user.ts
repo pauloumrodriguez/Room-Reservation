@@ -17,7 +17,6 @@ export interface CreateUserInput {
   companyId: string;
   name: string;
   email: string;
-  passwordHash: string;
   role: CompanyUserRole;
   now: Date;
 }
@@ -27,7 +26,6 @@ export interface UserState {
   companyId: string;
   name: string;
   email: string;
-  passwordHash: string;
   role: CompanyUserRole;
   isActive: boolean;
   deactivatedAt: Date | null;
@@ -36,6 +34,8 @@ export interface UserState {
 }
 
 // A user of a company. Like the company, a user is never deleted, only deactivated.
+// The password is not part of it: the hash is stored when the user is added and only
+// login ever reads it again.
 export class User {
   private constructor(private readonly props: UserState) {}
 
@@ -46,7 +46,6 @@ export class User {
       name: input.name.trim(),
       // Login compares emails in lowercase, so they are stored that way too.
       email: input.email.trim().toLowerCase(),
-      passwordHash: input.passwordHash,
       role: input.role,
       isActive: true,
       deactivatedAt: null,

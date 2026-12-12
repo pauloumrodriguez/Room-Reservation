@@ -3,10 +3,23 @@ import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import type { NewRefreshToken } from '../../../src/modules/iam/application/ports/refresh-token-store';
 import { PrismaRefreshTokenStore } from '../../../src/modules/iam/infrastructure/prisma-refresh-token.store';
-import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
+import { postgresErrorCode } from '../../../src/shared/infrastructure/database/postgres-error-code';
+import {
+  TenantContext,
+  type Tenant,
+} from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
-import { ACME_GUEST_ID, ACME_ORGANIZER_ID, BUILDING_ADMIN, seedBuilding } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import {
+  ACME_ADMIN,
+  ACME_ADMIN_ID,
+  ACME_EMPLOYEE,
+  ACME_GUEST_ID,
+  ACME_ORGANIZER_ID,
+  BETA_ORGANIZER_ID,
+  BUILDING_ADMIN,
+  seedBuilding,
+} from '../seed';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const FAMILY_ID = '40000000-0000-4000-8000-000000000001';
@@ -29,13 +42,17 @@ function newToken(number: number, changes: Partial<NewRefreshToken> = {}): NewRe
 
 describe('PrismaRefreshTokenStore', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
+  let database: TenantDatabase;
   let store: PrismaRefreshTokenStore;
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    store = new PrismaRefreshTokenStore(new TenantDatabase(prisma, context));
+    database = new TenantDatabase(api, context);
+    store = new PrismaRefreshTokenStore(database);
   });
 
   beforeEach(async () => {
@@ -44,6 +61,7 @@ describe('PrismaRefreshTokenStore', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
@@ -207,13 +225,17 @@ describe('PrismaRefreshTokenStore', () => {
     });
   });
 
+  // The sessions of a user end with the command that deactivates them, inside its unit of work.
+  const revokeAs = (tenant: Tenant, userIds: string[]): Promise<void> =>
+    context.run(tenant, () => database.run(() => store.revokeAllOfUsers(userIds, NOW)));
+
   describe('revokeAllOfUsers', () => {
     it('revokes every open token of the users, in any family', async () => {
       await store.save(newToken(1));
       await store.save(newToken(2, { familyId: OTHER_FAMILY_ID }));
       await store.save(newToken(3, { familyId: THIRD_FAMILY_ID, userId: ACME_GUEST_ID }));
 
-      await context.run(BUILDING_ADMIN, () => store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW));
+      await revokeAs(BUILDING_ADMIN, [ACME_ORGANIZER_ID]);
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({ revokedAt: NOW });
       await expect(store.findByToken(newToken(2).token)).resolves.toMatchObject({ revokedAt: NOW });
@@ -226,11 +248,73 @@ describe('PrismaRefreshTokenStore', () => {
       await store.save(newToken(1));
       await store.revokeFamily(FAMILY_ID, EARLIER);
 
-      await context.run(BUILDING_ADMIN, () => store.revokeAllOfUsers([ACME_ORGANIZER_ID], NOW));
+      await revokeAs(BUILDING_ADMIN, [ACME_ORGANIZER_ID]);
 
       await expect(store.findByToken(newToken(1).token)).resolves.toMatchObject({
         revokedAt: EARLIER,
       });
+    });
+  });
+
+  // The handlers decide who may deactivate whom. The policy of refresh_tokens is the
+  // second wall: a tenant only reaches the sessions of the users it may deactivate.
+  describe('revokeAllOfUsers, with Row-Level Security behind it', () => {
+    // An employee of Acme, an employee of Beta and the admin of Acme, in the order of their ids.
+    const EVERYONE = [ACME_ORGANIZER_ID, BETA_ORGANIZER_ID, ACME_ADMIN_ID];
+
+    beforeEach(async () => {
+      await store.save(newToken(1));
+      await store.save(newToken(2, { familyId: OTHER_FAMILY_ID, userId: ACME_ADMIN_ID }));
+      await store.save(newToken(3, { familyId: THIRD_FAMILY_ID, userId: BETA_ORGANIZER_ID }));
+    });
+
+    const usersWithRevokedSessions = async (): Promise<string[]> =>
+      (
+        await prisma.refreshToken.findMany({
+          where: { revokedAt: { not: null } },
+          select: { userId: true },
+          orderBy: { userId: 'asc' },
+        })
+      ).map((token) => token.userId);
+
+    const revokeEveryoneAs = (tenant: Tenant): Promise<void> => revokeAs(tenant, EVERYONE);
+
+    it('lets the BUILDING_ADMIN end the sessions of anyone', async () => {
+      await revokeEveryoneAs(BUILDING_ADMIN);
+
+      await expect(usersWithRevokedSessions()).resolves.toEqual(EVERYONE);
+    });
+
+    it('lets a company admin end only the sessions of the employees of the company', async () => {
+      await revokeEveryoneAs(ACME_ADMIN);
+
+      await expect(usersWithRevokedSessions()).resolves.toEqual([ACME_ORGANIZER_ID]);
+    });
+
+    it('lets an employee end no session, not even of a colleague', async () => {
+      await revokeEveryoneAs({ ...ACME_EMPLOYEE, userId: ACME_GUEST_ID });
+
+      await expect(usersWithRevokedSessions()).resolves.toEqual([]);
+    });
+
+    it('never lets a tenant bring a revoked session back', async () => {
+      await revokeEveryoneAs(BUILDING_ADMIN);
+
+      const refusal = await context
+        .run(BUILDING_ADMIN, () =>
+          database.run(() =>
+            database.transaction((tx) =>
+              tx.refreshToken.updateMany({
+                where: { userId: ACME_ORGANIZER_ID },
+                data: { revokedAt: null },
+              }),
+            ),
+          ),
+        )
+        .catch((error: unknown) => error);
+
+      expect(postgresErrorCode(refusal)).toBe('42501');
+      await expect(usersWithRevokedSessions()).resolves.toEqual(EVERYONE);
     });
   });
 });

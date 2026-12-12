@@ -30,11 +30,11 @@ import { CompaniesController } from './infrastructure/http/companies.controller'
 import { CompanyUsersController } from './infrastructure/http/company-users.controller';
 import { MeController } from './infrastructure/http/me.controller';
 import { RolesGuard } from './infrastructure/http/roles.guard';
-import { InMemoryLoginAttemptLimiter } from './infrastructure/in-memory-login-attempt-limiter';
 import { JwtAccessTokenIssuer } from './infrastructure/jwt-access-token-issuer';
 import { PrismaAuthUserReader } from './infrastructure/prisma-auth-user-reader';
 import { PrismaCompanyReader } from './infrastructure/prisma-company-reader';
 import { PrismaCompanyRepository } from './infrastructure/prisma-company.repository';
+import { PrismaLoginAttemptLimiter } from './infrastructure/prisma-login-attempt-limiter';
 import { PrismaRefreshTokenStore } from './infrastructure/prisma-refresh-token.store';
 import { PrismaUserProfileReader } from './infrastructure/prisma-user-profile-reader';
 import { PrismaUserReader } from './infrastructure/prisma-user-reader';
@@ -62,7 +62,11 @@ import { RandomRefreshTokenGenerator } from './infrastructure/random-refresh-tok
     { provide: SystemClock, useFactory: () => new SystemClock() },
     { provide: UuidV7Generator, useFactory: () => new UuidV7Generator() },
     { provide: Argon2PasswordHasher, useFactory: () => new Argon2PasswordHasher() },
-    { provide: InMemoryLoginAttemptLimiter, useFactory: () => new InMemoryLoginAttemptLimiter() },
+    {
+      provide: PrismaLoginAttemptLimiter,
+      useFactory: (database: TenantDatabase) => new PrismaLoginAttemptLimiter(database),
+      inject: [TenantDatabase],
+    },
     {
       provide: PrismaAuthUserReader,
       useFactory: (database: TenantDatabase) => new PrismaAuthUserReader(database),
@@ -89,7 +93,7 @@ import { RandomRefreshTokenGenerator } from './infrastructure/random-refresh-tok
       useFactory: (
         users: PrismaAuthUserReader,
         passwords: Argon2PasswordHasher,
-        limiter: InMemoryLoginAttemptLimiter,
+        limiter: PrismaLoginAttemptLimiter,
         refreshTokens: PrismaRefreshTokenStore,
         sessionTokens: SessionTokens,
         clock: SystemClock,
@@ -97,7 +101,7 @@ import { RandomRefreshTokenGenerator } from './infrastructure/random-refresh-tok
       inject: [
         PrismaAuthUserReader,
         Argon2PasswordHasher,
-        InMemoryLoginAttemptLimiter,
+        PrismaLoginAttemptLimiter,
         PrismaRefreshTokenStore,
         SessionTokens,
         SystemClock,
@@ -146,9 +150,13 @@ import { RandomRefreshTokenGenerator } from './infrastructure/random-refresh-tok
     },
     {
       provide: CreateCompanyHandler,
-      useFactory: (companies: PrismaCompanyRepository, clock: SystemClock, ids: UuidV7Generator) =>
-        new CreateCompanyHandler(companies, clock, ids),
-      inject: [PrismaCompanyRepository, SystemClock, UuidV7Generator],
+      useFactory: (
+        database: TenantDatabase,
+        companies: PrismaCompanyRepository,
+        clock: SystemClock,
+        ids: UuidV7Generator,
+      ) => new CreateCompanyHandler(database, companies, clock, ids),
+      inject: [TenantDatabase, PrismaCompanyRepository, SystemClock, UuidV7Generator],
     },
     {
       provide: DeactivateCompanyHandler,

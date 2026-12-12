@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { AppModule } from './app.module';
 import { configureApp } from './configure-app';
@@ -17,11 +18,13 @@ const OUTPUT = 'docs/openapi.json';
 async function generate(): Promise<void> {
   Logger.overrideLogger(false);
 
-  const app = await NestFactory.create(
+  const app = await NestFactory.create<NestExpressApplication>(
     AppModule.register({
       port: 0,
       databaseUrl: 'postgresql://unused:unused@localhost:1/unused',
       jwtSecret: 'only-used-to-build-the-openapi-document',
+      trustProxyHops: 0,
+      corsAllowedOrigins: [],
     }),
   );
 

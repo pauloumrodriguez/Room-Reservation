@@ -15,16 +15,19 @@ import { ConcurrentModificationError } from '../domain/errors/concurrent-modific
 import { BookingTooShortError } from '../domain/errors/booking-too-short.error';
 import { InvalidBookingTitleError } from '../domain/errors/invalid-booking-title.error';
 import { InvalidTimeGranularityError } from '../domain/errors/invalid-time-granularity.error';
+import { OutsideBusinessHoursError } from '../domain/errors/outside-business-hours.error';
 import type { TimeSlot } from '../domain/time-slot';
 
 // The CHECK constraints keep the same rules as BookingTitle and TimeSlot, which counts an
-// end before the start as too short. One of them failing means a booking skipped the
-// domain: it answers as the rule it breaks, not as a 500.
+// end before the start as too short. A booking longer than a day cannot fit the business
+// hours of one. One of them failing means a booking skipped the domain: it answers as
+// the rule it breaks, not as a 500.
 const ERROR_BY_CHECK: Readonly<Record<string, () => Error>> = {
   bookings_title_ck: () => new InvalidBookingTitleError(),
   bookings_time_order_ck: () => new BookingTooShortError(),
   bookings_min_duration_ck: () => new BookingTooShortError(),
   bookings_grid_ck: () => new InvalidTimeGranularityError(),
+  bookings_max_duration_ck: () => new OutsideBusinessHoursError(),
 };
 const CHECKS = Object.keys(ERROR_BY_CHECK);
 

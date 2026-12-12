@@ -1,9 +1,11 @@
 import { Global, Inject, Injectable, Module, type OnApplicationShutdown } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
 
 import type { AppConfig } from '../../../config/app-config';
 import { APP_CONFIG } from '../../../config/app-config.module';
 import { PrismaClient } from '../../../generated/prisma/client';
+import { DatabaseRoleCheck } from './database-role-check';
+import { DatabaseSessionCheck } from './database-session-check';
+import { createPrismaClient } from './prisma-client';
 import { TenantContext } from './tenant-context';
 import { TenantDatabase } from './tenant-database';
 
@@ -23,9 +25,18 @@ class PrismaShutdown implements OnApplicationShutdown {
   providers: [
     {
       provide: PrismaClient,
-      useFactory: (config: AppConfig) =>
-        new PrismaClient({ adapter: new PrismaPg({ connectionString: config.databaseUrl }) }),
+      useFactory: (config: AppConfig) => createPrismaClient(config.databaseUrl),
       inject: [APP_CONFIG],
+    },
+    {
+      provide: DatabaseRoleCheck,
+      useFactory: (prisma: PrismaClient) => new DatabaseRoleCheck(prisma),
+      inject: [PrismaClient],
+    },
+    {
+      provide: DatabaseSessionCheck,
+      useFactory: (prisma: PrismaClient) => new DatabaseSessionCheck(prisma),
+      inject: [PrismaClient],
     },
     { provide: TenantContext, useFactory: () => new TenantContext() },
     {
@@ -36,6 +47,6 @@ class PrismaShutdown implements OnApplicationShutdown {
     },
     PrismaShutdown,
   ],
-  exports: [TenantContext, TenantDatabase],
+  exports: [TenantContext, TenantDatabase, DatabaseRoleCheck, DatabaseSessionCheck],
 })
 export class DatabaseModule {}

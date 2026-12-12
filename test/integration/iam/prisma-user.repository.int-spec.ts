@@ -2,6 +2,7 @@ import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { EmailAlreadyInUseError } from '../../../src/modules/iam/domain/errors/email-already-in-use.error';
 import { type CompanyUserRole, User } from '../../../src/modules/iam/domain/user';
 import { PrismaUserRepository } from '../../../src/modules/iam/infrastructure/prisma-user.repository';
+import { postgresErrorCode } from '../../../src/shared/infrastructure/database/postgres-error-code';
 import {
   TenantContext,
   type Tenant,
@@ -21,12 +22,16 @@ import {
   BUILDING_ADMIN_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 const NEW_ID = '20000000-0000-4000-8000-000000000010';
 const ACME_COMPANY_ADMIN_ID = '20000000-0000-4000-8000-000000000011';
 const NOW = new Date('2026-12-01T12:00:00Z');
 const LATER = new Date('2026-12-01T13:00:00Z');
+const PASSWORD_HASH = 'argon2-hash';
+// insufficient_privilege, which is how PostgreSQL reports a row that a policy refused.
+const REFUSED_BY_RLS = '42501';
+const NO_ROW_TO_UPDATE = 'P2025';
 
 function newUser(email: string, role: CompanyUserRole = 'EMPLOYEE'): User {
   return User.create({
@@ -34,7 +39,6 @@ function newUser(email: string, role: CompanyUserRole = 'EMPLOYEE'): User {
     companyId: ACME_ID,
     name: 'Bruno Lima',
     email,
-    passwordHash: 'argon2-hash',
     role,
     now: NOW,
   });
@@ -42,15 +46,21 @@ function newUser(email: string, role: CompanyUserRole = 'EMPLOYEE'): User {
 
 describe('PrismaUserRepository', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
+  let database: TenantDatabase;
   let users: PrismaUserRepository;
 
-  const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> => context.run(tenant, work);
+  // The repository works inside a unit of work, as it does behind every command.
+  const as = <T>(tenant: Tenant, work: () => Promise<T>): Promise<T> =>
+    context.run(tenant, () => database.run(work));
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    users = new PrismaUserRepository(new TenantDatabase(prisma, context));
+    database = new TenantDatabase(api, context);
+    users = new PrismaUserRepository(database);
   });
 
   beforeEach(async () => {
@@ -69,27 +79,38 @@ describe('PrismaUserRepository', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
   it('stores a new user and reads it back', async () => {
     const user = newUser('Bruno@Acme.com');
 
-    await as(ACME_ADMIN, () => users.add(user));
+    await as(ACME_ADMIN, () => users.add(user, PASSWORD_HASH));
 
     const loaded = await as(ACME_ADMIN, () => users.findById(ACME_ID, NEW_ID));
     expect(loaded?.toState()).toEqual(user.toState());
   });
 
+  it('stores the password hash with the new user, and never reads it back', async () => {
+    await as(ACME_ADMIN, () => users.add(newUser('Bruno@Acme.com'), PASSWORD_HASH));
+
+    await expect(
+      prisma.user.findUniqueOrThrow({ where: { id: NEW_ID }, select: { passwordHash: true } }),
+    ).resolves.toEqual({ passwordHash: PASSWORD_HASH });
+    const loaded = await as(ACME_ADMIN, () => users.findById(ACME_ID, NEW_ID));
+    expect(JSON.stringify(loaded?.toState())).not.toContain(PASSWORD_HASH);
+  });
+
   it('refuses an email in use in another company, which the caller cannot even see', async () => {
     await expect(
-      as(ACME_ADMIN, () => users.add(newUser('EVA.BETA@example.com'))),
+      as(ACME_ADMIN, () => users.add(newUser('EVA.BETA@example.com'), PASSWORD_HASH)),
     ).rejects.toBeInstanceOf(EmailAlreadyInUseError);
   });
 
   it('refuses the email of a deactivated user', async () => {
     await expect(
-      as(ACME_ADMIN, () => users.add(newUser('davi.acme@example.com'))),
+      as(ACME_ADMIN, () => users.add(newUser('davi.acme@example.com'), PASSWORD_HASH)),
     ).rejects.toBeInstanceOf(EmailAlreadyInUseError);
   });
 
@@ -143,9 +164,11 @@ describe('PrismaUserRepository', () => {
 
   describe('Row-Level Security, as a second wall behind the domain', () => {
     it('stops a company admin from creating another company admin', async () => {
-      await expect(
-        as(ACME_ADMIN, () => users.add(newUser('new.admin@acme.com', 'COMPANY_ADMIN'))),
-      ).rejects.toThrow();
+      const refusal = await as(ACME_ADMIN, () =>
+        users.add(newUser('new.admin@acme.com', 'COMPANY_ADMIN'), PASSWORD_HASH),
+      ).catch((error: unknown) => error);
+
+      expect(postgresErrorCode(refusal)).toBe(REFUSED_BY_RLS);
       await expect(prisma.user.count({ where: { id: NEW_ID } })).resolves.toBe(0);
     });
 
@@ -159,7 +182,10 @@ describe('PrismaUserRepository', () => {
       // Built by hand, as a buggy handler could: the domain would have refused it.
       const deactivated = User.restore({ ...state, isActive: false, deactivatedAt: LATER });
 
-      await expect(as(ACME_ADMIN, () => users.save(deactivated))).rejects.toThrow();
+      // RLS hides the row from the UPDATE, and Prisma reports that it found none to change.
+      await expect(as(ACME_ADMIN, () => users.save(deactivated))).rejects.toMatchObject({
+        code: NO_ROW_TO_UPDATE,
+      });
       await expect(
         prisma.user.findUniqueOrThrow({ where: { id: ACME_COMPANY_ADMIN_ID } }),
       ).resolves.toMatchObject({ isActive: true });

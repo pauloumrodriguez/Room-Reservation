@@ -24,9 +24,9 @@ async function setup() {
 
   await companies.add(company('acme', 'Acme'));
   await companies.add(company('beta', 'Beta'));
-  await users.add(user('acme-admin', 'acme', 'COMPANY_ADMIN'));
-  await users.add(user('acme-ana', 'acme'));
-  await users.add(user('beta-eva', 'beta'));
+  await users.add(user('acme-admin', 'acme', 'COMPANY_ADMIN'), 'hash');
+  await users.add(user('acme-ana', 'acme'), 'hash');
+  await users.add(user('beta-eva', 'beta'), 'hash');
 
   for (const userId of ['acme-admin', 'acme-ana', 'beta-eva']) {
     await refreshTokens.save({

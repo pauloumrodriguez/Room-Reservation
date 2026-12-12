@@ -22,10 +22,10 @@ async function setup() {
   const bookings = new RecordingBookingsReleaser();
   const unitOfWork = new RecordingUnitOfWork();
 
-  await users.add(user('acme-admin', 'acme', 'COMPANY_ADMIN'));
-  await users.add(user('acme-other-admin', 'acme', 'COMPANY_ADMIN'));
-  await users.add(user('acme-ana', 'acme'));
-  await users.add(user('beta-eva', 'beta'));
+  await users.add(user('acme-admin', 'acme', 'COMPANY_ADMIN'), 'hash');
+  await users.add(user('acme-other-admin', 'acme', 'COMPANY_ADMIN'), 'hash');
+  await users.add(user('acme-ana', 'acme'), 'hash');
+  await users.add(user('beta-eva', 'beta'), 'hash');
   await refreshTokens.save({
     id: 'token-1',
     userId: 'acme-ana',

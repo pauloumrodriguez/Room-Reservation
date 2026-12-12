@@ -1,10 +1,17 @@
 import { JwtService } from '@nestjs/jwt';
 
-import { type AccessTokenPayload, JwtAccessTokenIssuer } from './jwt-access-token-issuer';
+import {
+  ACCESS_TOKEN_AUDIENCE,
+  ACCESS_TOKEN_ISSUER,
+  type AccessTokenPayload,
+  JwtAccessTokenIssuer,
+} from './jwt-access-token-issuer';
 
 const SECRET = 'a-test-secret-that-is-long-enough-for-hs256';
 
 interface DecodedToken extends AccessTokenPayload {
+  iss: string;
+  aud: string;
   iat: number;
   exp: number;
 }
@@ -35,6 +42,21 @@ describe('JwtAccessTokenIssuer', () => {
     });
 
     await expect(jwt.verifyAsync<DecodedToken>(token)).resolves.toMatchObject({ companyId: null });
+  });
+
+  it('says that this API issued the token, and that the token is for this API', async () => {
+    const token = await issuer.issue({
+      userId: 'user-ana',
+      companyId: 'company-acme',
+      role: 'EMPLOYEE',
+    });
+
+    await expect(jwt.verifyAsync<DecodedToken>(token)).resolves.toMatchObject({
+      iss: ACCESS_TOKEN_ISSUER,
+      aud: ACCESS_TOKEN_AUDIENCE,
+    });
+    expect(ACCESS_TOKEN_ISSUER).toBe('room-reservation-api');
+    expect(ACCESS_TOKEN_AUDIENCE).toBe('room-reservation-api');
   });
 
   it('issues tokens that last 15 minutes, and says so', async () => {

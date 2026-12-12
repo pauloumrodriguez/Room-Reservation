@@ -1,6 +1,9 @@
 import type { PrismaClient } from '../../../src/generated/prisma/client';
 import { PrismaUserDirectory } from '../../../src/modules/booking/infrastructure/prisma-user-directory';
-import { TenantContext } from '../../../src/shared/infrastructure/database/tenant-context';
+import {
+  TenantContext,
+  type Tenant,
+} from '../../../src/shared/infrastructure/database/tenant-context';
 import { TenantDatabase } from '../../../src/shared/infrastructure/database/tenant-database';
 import {
   ACME_EMPLOYEE,
@@ -12,21 +15,23 @@ import {
   BUILDING_ADMIN_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 import { gate, sessionsWaitingForALock, waitUntil } from '../waiting';
 
 const UNKNOWN_USER_ID = '20000000-0000-4000-8000-000000000099';
 
 describe('PrismaUserDirectory', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let database: TenantDatabase;
   let users: PrismaUserDirectory;
 
   beforeAll(() => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    database = new TenantDatabase(prisma, context);
+    database = new TenantDatabase(api, context);
     users = new PrismaUserDirectory(database);
   });
 
@@ -36,13 +41,20 @@ describe('PrismaUserDirectory', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 
+  // The users are locked by the command that books them, inside its unit of work.
+  const lockAs = (tenant: Tenant, userIds: string[]) =>
+    context.run(tenant, () => database.run(() => users.lockForBooking(userIds)));
+
   it('returns the users it finds, active or not', async () => {
-    const found = await context.run(ACME_EMPLOYEE, () =>
-      users.lockForBooking([ACME_FORMER_EMPLOYEE_ID, ACME_GUEST_ID, UNKNOWN_USER_ID]),
-    );
+    const found = await lockAs(ACME_EMPLOYEE, [
+      ACME_FORMER_EMPLOYEE_ID,
+      ACME_GUEST_ID,
+      UNKNOWN_USER_ID,
+    ]);
 
     expect(found).toEqual(
       expect.arrayContaining([
@@ -54,15 +66,13 @@ describe('PrismaUserDirectory', () => {
   });
 
   it('does not return people from another company', async () => {
-    const found = await context.run(ACME_EMPLOYEE, () => users.lockForBooking([BETA_ORGANIZER_ID]));
+    const found = await lockAs(ACME_EMPLOYEE, [BETA_ORGANIZER_ID]);
 
     expect(found).toEqual([]);
   });
 
   it('does not return the building admin, who belongs to no company', async () => {
-    const found = await context.run(BUILDING_ADMIN, () =>
-      users.lockForBooking([BUILDING_ADMIN_ID]),
-    );
+    const found = await lockAs(BUILDING_ADMIN, [BUILDING_ADMIN_ID]);
 
     expect(found).toEqual([]);
   });

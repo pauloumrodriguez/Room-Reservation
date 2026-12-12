@@ -23,11 +23,27 @@ const document: OpenAPIObject = {
       },
       delete: { responses: { '204': { description: '' } } },
     },
+    '/api/v1/things': {
+      post: {
+        responses: {
+          '201': {
+            description: '',
+            headers: {
+              Location: { schema: { type: 'string' } },
+              'RateLimit-Remaining': { $ref: '#/components/headers/RateLimit-Remaining' },
+            },
+          },
+        },
+      },
+    },
     '/api/v1/things/mine': {
       get: { responses: { '200': { description: '', ...json('Health') } } },
     },
   },
   components: {
+    headers: {
+      'RateLimit-Remaining': { required: true, schema: { type: 'integer' } },
+    },
     schemas: {
       Health: { type: 'object', required: ['status'], properties: { status: { type: 'string' } } },
       Owner: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
@@ -198,6 +214,54 @@ describe('ResponseContract', () => {
         body: '{"code":"NOT_FOUND"}',
       }),
     ).toEqual([]);
+  });
+
+  describe('with headers in the document', () => {
+    const created = (headers: Record<string, string | number>): string[] =>
+      contract.check({
+        method: 'POST',
+        path: '/api/v1/things',
+        status: 201,
+        contentType: undefined,
+        body: '',
+        headers,
+      });
+
+    it('accepts a response that carries every required header', () => {
+      expect(created({ location: '/api/v1/things/1', 'ratelimit-remaining': 59 })).toEqual([]);
+    });
+
+    it('accepts a response without a header the document does not require', () => {
+      expect(created({ 'ratelimit-remaining': '59' })).toEqual([]);
+    });
+
+    it('reports a required header that is missing', () => {
+      expect(created({ location: '/api/v1/things/1' })).toEqual([
+        'POST /api/v1/things 201: header RateLimit-Remaining is missing',
+      ]);
+    });
+
+    it('reports a header that is not the integer the document says it is', () => {
+      expect(created({ 'ratelimit-remaining': 'plenty' })).toEqual([
+        'POST /api/v1/things 201: header RateLimit-Remaining is not an integer',
+      ]);
+    });
+
+    it('reports the headers next to what is wrong with the body', () => {
+      expect(
+        contract.check({
+          method: 'POST',
+          path: '/api/v1/things',
+          status: 201,
+          contentType: JSON_TYPE,
+          body: '{}',
+          headers: {},
+        }),
+      ).toEqual([
+        'POST /api/v1/things 201: header RateLimit-Remaining is missing',
+        'POST /api/v1/things 201: body not documented',
+      ]);
+    });
   });
 
   it('leaves out what is not the API, such as Swagger UI', () => {

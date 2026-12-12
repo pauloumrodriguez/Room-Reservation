@@ -8,7 +8,13 @@ import type {
 
 export const ACCESS_TOKEN_LIFETIME_IN_SECONDS = 15 * 60;
 
-// The claims of docs/03: sub is the user id, companyId is null for the BUILDING_ADMIN.
+// Who signs the access tokens (iss) and who they are for (aud): this API, both times.
+// A token signed with the same secret for anything else is not an access token.
+export const ACCESS_TOKEN_ISSUER = 'room-reservation-api';
+export const ACCESS_TOKEN_AUDIENCE = 'room-reservation-api';
+
+// The claims of docs/03 about the caller: sub is the user id, companyId is null for
+// the BUILDING_ADMIN. The token also carries iss, aud, iat and exp.
 export interface AccessTokenPayload {
   sub: string;
   role: UserRole;
@@ -28,6 +34,10 @@ export class JwtAccessTokenIssuer implements AccessTokenIssuer {
       companyId: claims.companyId,
     };
 
-    return this.jwt.signAsync(payload, { expiresIn: this.lifetimeInSeconds });
+    return this.jwt.signAsync(payload, {
+      expiresIn: this.lifetimeInSeconds,
+      issuer: ACCESS_TOKEN_ISSUER,
+      audience: ACCESS_TOKEN_AUDIENCE,
+    });
   }
 }

@@ -17,7 +17,7 @@ import {
   SMALL_ROOM_ID,
   seedBuilding,
 } from '../seed';
-import { clearDatabase, connect } from '../test-database';
+import { clearDatabase, connect, connectAsApi } from '../test-database';
 
 // Ids in creation order (UUID v7 style): the list breaks ties on start time by id.
 const PLANNING_ID = '40000000-0000-4000-8000-000000000001';
@@ -37,13 +37,15 @@ const CONFIRMED_ON_DAY_ONE: BookingFilter = { ...DAY_ONE, statuses: ['CONFIRMED'
 
 describe('PrismaBookingViewReader', () => {
   let prisma: PrismaClient;
+  let api: PrismaClient;
   let context: TenantContext;
   let reader: PrismaBookingViewReader;
 
   beforeAll(async () => {
     prisma = connect();
+    api = connectAsApi();
     context = new TenantContext();
-    reader = new PrismaBookingViewReader(new TenantDatabase(prisma, context));
+    reader = new PrismaBookingViewReader(new TenantDatabase(api, context));
     await clearDatabase(prisma);
     await seedBuilding(prisma);
     await insertBookings(prisma, [
@@ -103,6 +105,7 @@ describe('PrismaBookingViewReader', () => {
   });
 
   afterAll(async () => {
+    await api.$disconnect();
     await prisma.$disconnect();
   });
 

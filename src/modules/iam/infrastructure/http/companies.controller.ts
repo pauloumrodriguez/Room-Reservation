@@ -24,7 +24,7 @@ import {
 } from '@nestjs/swagger';
 import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
-import { API_PREFIX } from '../../../../configure-app';
+import { API_PREFIX } from '../../../../shared/infrastructure/http/api-prefix';
 import type { AuthenticatedUser } from '../../../../shared/infrastructure/http/authenticated-user';
 import { CurrentUser } from '../../../../shared/infrastructure/http/current-user.decorator';
 import { ApiPageResponse } from '../../../../shared/infrastructure/http/openapi/api-page-response.decorator';

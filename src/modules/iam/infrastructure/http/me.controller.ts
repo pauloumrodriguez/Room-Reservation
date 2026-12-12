@@ -20,7 +20,7 @@ export class MeController {
   @Get()
   @ApiOperation({ summary: 'Read the user of the access token' })
   @ApiOkResponse({ type: UserProfileResponse })
-  @ApiProblems(401)
+  @ApiProblems(400, 401)
   me(@CurrentUser() user: AuthenticatedUser): Promise<UserProfile> {
     return this.getCurrentUser.execute(new GetCurrentUserQuery({ userId: user.id }));
   }

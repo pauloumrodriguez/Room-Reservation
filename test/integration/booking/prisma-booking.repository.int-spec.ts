@@ -5,6 +5,7 @@ import { BookingConflictError } from '../../../src/modules/booking/domain/errors
 import { ConcurrentModificationError } from '../../../src/modules/booking/domain/errors/concurrent-modification.error';
 import { TimeSlot } from '../../../src/modules/booking/domain/time-slot';
 import { PrismaBookingRepository } from '../../../src/modules/booking/infrastructure/prisma-booking.repository';
+import { DatabaseBusyError } from '../../../src/shared/infrastructure/database/database-busy.error';
 import {
   TenantContext,
   type Tenant,
@@ -206,6 +207,39 @@ describe('PrismaBookingRepository', () => {
       await expect(as(BETA_EMPLOYEE, () => repository.save(overlapping))).rejects.toBeInstanceOf(
         BookingConflictError,
       );
+    });
+
+    it('asks one of two bookings that wait for each other to try again', async () => {
+      // Each transaction inserts a booking over one the other has not committed yet,
+      // so each waits for the other to end, until PostgreSQL ends one of the two.
+      const firstSaved = gate();
+      const secondWaits = gate();
+      const first = as(ACME_EMPLOYEE, async () => {
+        await repository.save(acmeBooking({ id: BOOKING_1, start: '14:00', end: '15:00' }));
+        firstSaved.open();
+        await secondWaits.opened;
+        await repository.save(acmeBooking({ id: BOOKING_3, start: '15:15', end: '16:00' }));
+      });
+      await firstSaved.opened;
+      const second = as(BETA_EMPLOYEE, () =>
+        repository.save(betaBooking({ id: BOOKING_2, start: '14:30', end: '15:30' })),
+      );
+      await waitUntil(async () => (await sessionsWaitingForALock(prisma)) === 1);
+      secondWaits.open();
+
+      const outcomes = await Promise.allSettled([first, second]);
+
+      const reasons = outcomes.flatMap((outcome) =>
+        outcome.status === 'rejected' ? [outcome.reason as unknown] : [],
+      );
+      expect(reasons).toHaveLength(1);
+      expect(reasons[0]).toBeInstanceOf(DatabaseBusyError);
+      // The transaction that went on stored its bookings, and no two of them overlap.
+      const stored = await prisma.booking.findMany({
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      });
+      expect([[{ id: BOOKING_1 }, { id: BOOKING_3 }], [{ id: BOOKING_2 }]]).toContainEqual(stored);
     });
 
     it('rejects an edit that moves a booking onto another one', async () => {

@@ -1,7 +1,7 @@
 import { Prisma } from '../../../generated/prisma/client';
 import {
   postgresErrorCode,
-  ranOutOfTime,
+  isWorthRetrying,
   violatedCheckConstraint,
   violatedUniqueIndex,
 } from './postgres-error-code';
@@ -113,27 +113,33 @@ describe('violatedCheckConstraint', () => {
   });
 });
 
-describe('ranOutOfTime', () => {
+describe('isWorthRetrying', () => {
   it.each([
     ['a lock another transaction did not release', '55P03'],
     ['a statement the database cancelled', '57014'],
+    ['two transactions that waited for each other', '40P01'],
+    ['a transaction that could not be serialized', '40001'],
   ])('is true for %s', (_case, sqlState) => {
     const error = prismaError({ driverAdapterError: { cause: { originalCode: sqlState } } });
 
-    expect(ranOutOfTime(error)).toBe(true);
+    expect(isWorthRetrying(error)).toBe(true);
   });
 
   it('is true for a transaction Prisma closed, or could not start, in the time it had', () => {
-    expect(ranOutOfTime(prismaError(undefined, 'P2028'))).toBe(true);
+    expect(isWorthRetrying(prismaError(undefined, 'P2028'))).toBe(true);
   });
 
-  it('is false for a database error that waiting would not fix', () => {
+  it('is true for a transaction Prisma says a deadlock or a write conflict ended', () => {
+    expect(isWorthRetrying(prismaError(undefined, 'P2034'))).toBe(true);
+  });
+
+  it('is false for a database error that trying again would not fix', () => {
     const error = prismaError({ driverAdapterError: { cause: { originalCode: '23505' } } });
 
-    expect(ranOutOfTime(error)).toBe(false);
+    expect(isWorthRetrying(error)).toBe(false);
   });
 
   it('is false for any other error', () => {
-    expect(ranOutOfTime(new Error('P2028'))).toBe(false);
+    expect(isWorthRetrying(new Error('P2028'))).toBe(false);
   });
 });

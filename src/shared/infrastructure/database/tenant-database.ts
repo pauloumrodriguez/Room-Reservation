@@ -6,7 +6,7 @@ import { CompanyOutOfReachError } from './company-out-of-reach.error';
 import { DatabaseBusyError } from './database-busy.error';
 import { InactiveActorError } from './inactive-actor.error';
 import { NestedTransactionError } from './nested-transaction.error';
-import { ranOutOfTime } from './postgres-error-code';
+import { isWorthRetrying } from './postgres-error-code';
 import type { Tenant, TenantContext } from './tenant-context';
 
 export type TenantTransaction = Prisma.TransactionClient;
@@ -106,7 +106,8 @@ export class TenantDatabase implements UnitOfWork {
   }
 
   // The limits of the connection (prisma-client.ts) end a transaction that waits too
-  // long. Whatever the reason, the caller is told the same thing: try again.
+  // long, and PostgreSQL ends one of two that wait for each other. Whatever the reason,
+  // the caller is told the same thing: try again.
   private async start<T>(
     session: Session,
     purpose: Purpose,
@@ -119,7 +120,7 @@ export class TenantDatabase implements UnitOfWork {
         return await this.openTransaction.run({ tx, purpose }, () => work(tx));
       });
     } catch (error) {
-      throw ranOutOfTime(error) ? new DatabaseBusyError({ cause: error }) : error;
+      throw isWorthRetrying(error) ? new DatabaseBusyError({ cause: error }) : error;
     }
   }
 
